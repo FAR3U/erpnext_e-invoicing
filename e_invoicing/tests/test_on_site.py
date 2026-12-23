@@ -36,6 +36,7 @@ class TestOnSite(unittest.TestCase):
 			account_name="Test",
 			bank=bank.name,
 			company=self.company,
+			account=account("5121"),
 			is_company_account=1,
 			is_default=1,
 			iban="FR7630006000011234567890189",

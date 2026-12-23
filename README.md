@@ -34,7 +34,7 @@ records in ERPNext:
 | Record | Fields |
 | --- | --- |
 | Company | Tax ID (VAT number), SIRET, and an address chosen on the invoices |
-| Bank Account | IBAN, with "Is Default" and "Is Company Account" ticked |
+| Bank Account | IBAN and Company Account (5121), with "Is Default" and "Is Company Account" ticked |
 | Customer | SIRET or SIREN, Tax ID, and the electronic address if it is not the SIREN |
 | Factur-X Settings | print format, goods or services, VAT on debits, payment notes, default credit days |
 | Approved Platform | name, website and account of your platform: see the [guide](docs/plateforme-agreee.md) |
