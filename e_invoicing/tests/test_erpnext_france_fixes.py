@@ -128,12 +128,46 @@ class TestErpnextFranceFixes(unittest.TestCase):
 			get_asset(None, SimpleNamespace(asset="ASSET-1"))
 			frappe.get_doc.assert_called_once_with("Asset", "ASSET-1")
 
-	def test_get_asset_from_upstream_is_kept(self):
-		class SalesInvoice:
+	def sell(self, **values):
+		"""Submit an invoice, and return the steps in the order in which they ran."""
+		steps = []
+
+		class SalesInvoice(SimpleNamespace):
 			def get_asset(self, item):
 				return "upstream"
 
-		self.assertEqual(fixes.add_get_asset(SalesInvoice)().get_asset(None), "upstream")
+			def process_asset_depreciation(self):
+				steps.append("depreciation")
+
+			def on_submit(self):
+				steps.append("entries")
+
+		fixes.sell_assets_like_erpnext(SalesInvoice)
+		invoice = SalesInvoice(**{"is_pos": 0, "is_return": 0, **values})
+		self.assertEqual(invoice.get_asset(None), "upstream")
+		invoice.on_submit()
+		return steps
+
+	def test_a_sold_asset_is_depreciated_before_the_entries(self):
+		self.assertEqual(self.sell(), ["depreciation", "entries"])
+		# ERPNext's own on_submit does it for these
+		self.assertEqual(self.sell(is_return=1), ["entries"])
+		self.assertEqual(self.sell(is_pos=1), ["entries"])
+
+	def test_nothing_is_added_once_erpnext_france_does_it(self):
+		class SalesInvoice:
+			def on_submit(self):
+				self.process_asset_depreciation()
+
+		original = SalesInvoice.on_submit
+		self.assertIs(fixes.sell_assets_like_erpnext(SalesInvoice).on_submit, original)
+
+	def test_entries_of_a_sold_asset_have_the_date_of_the_invoice(self):
+		original = MagicMock(__name__="get_gl_entries_on_asset_disposal")
+		with patch.object(fixes, "frappe") as frappe:
+			frappe.db.get_value.return_value = "2027-03-31"
+			fixes.use_invoice_date(original)("A", 100, None, "Sales Invoice", "F-1")
+		original.assert_called_once_with("A", 100, None, "Sales Invoice", "F-1", "2027-03-31")
 
 	def test_migrate_no_longer_resets_settings(self):
 		from erpnext_france import setup

@@ -1,0 +1,96 @@
+name: Tests
+
+on:
+  push:
+    branches: [develop, main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: ERPNext v15
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+
+    services:
+      mariadb:
+        image: mariadb:10.6
+        env:
+          MARIADB_ROOT_PASSWORD: root
+        ports: ["3306:3306"]
+        options: >-
+          --health-cmd="mariadb-admin ping -uroot -proot"
+          --health-interval=5s --health-timeout=2s --health-retries=10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install the system packages
+        run: |
+          {
+            sudo apt-get update
+            sudo apt-get install -y redis-server mariadb-client libcups2-dev
+            sudo systemctl stop redis-server || true
+            wget -q -O /tmp/wkhtmltox.deb https://github.com/wkhtmltopdf/packaging/releases/download/0.12.6.1-2/wkhtmltox_0.12.6.1-2.jammy_amd64.deb
+            sudo apt-get install -y /tmp/wkhtmltox.deb
+            npm install -g yarn
+            pip install frappe-bench
+          } >> "$RUNNER_TEMP/ci.log" 2>&1
+
+      - name: Get ERPNext and the apps
+        run: |
+          {
+            set -e
+            cd "$HOME"
+            bench init --frappe-branch version-15 --python "$(which python)" bench
+            cd bench
+            bench get-app --skip-assets --branch version-15 erpnext
+            bench get-app --skip-assets --branch version-15 https://github.com/scopen-coop/erpnext_france
+            git -C "$GITHUB_WORKSPACE" checkout -B ci
+            bench get-app --skip-assets --branch ci "file://$GITHUB_WORKSPACE"
+            redis-server config/redis_cache.conf --daemonize yes
+            redis-server config/redis_queue.conf --daemonize yes
+          } >> "$RUNNER_TEMP/ci.log" 2>&1
+
+      # Same order as on a real server: the apps first, then the setup screen
+      - name: Create the site
+        run: |
+          {
+            set -e
+            cd "$HOME/bench"
+            bench set-config -g db_host 127.0.0.1
+            bench new-site test_site --db-root-password root --admin-password admin --mariadb-user-host-login-scope='%'
+            bench --site test_site install-app erpnext erpnext_france e_invoicing
+            cd sites
+            ../env/bin/python "$GITHUB_WORKSPACE/.github/setup_site.py"
+            cd ..
+            bench --site test_site migrate
+            bench --site test_site set-config allow_tests true
+          } >> "$RUNNER_TEMP/ci.log" 2>&1
+
+      - name: Run the tests
+        run: |
+          {
+            set -e
+            cd "$HOME/bench"
+            bench --site test_site run-tests --app e_invoicing
+          } >> "$RUNNER_TEMP/ci.log" 2>&1
+
+      - name: Show the log
+        if: always()
+        run: python "$GITHUB_WORKSPACE/.github/show_log.py" "$RUNNER_TEMP/ci.log" "${{ job.status }}"

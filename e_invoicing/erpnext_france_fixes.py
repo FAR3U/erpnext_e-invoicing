@@ -14,6 +14,7 @@ from importlib import import_module
 from threading import RLock
 
 import frappe
+from frappe.utils import cint
 
 from e_invoicing.transaction_log import get_report_data, hash_stored_data
 from e_invoicing.vat import keep_erpnext_vat, restore_vat_rows
@@ -78,14 +79,52 @@ def check_terms_without_payment_access(original):
 	return functools.wraps(original)(function)
 
 
-def add_get_asset(sales_invoice):
-	"""Add the method that erpnext_france calls but ERPNext no longer has.
+def sell_assets_like_erpnext(sales_invoice):
+	"""Let an invoice sell a fixed asset.
 
-	Without it, an invoice with a fixed asset cannot be submitted.
+	The original calls a method that ERPNext no longer has, and depreciates the asset while it builds
+	the accounting entries. ERPNext now does that before, in `process_asset_depreciation`, which the
+	original `on_submit` does not call. DO_NOTHING removes the old calls.
 	"""
 	if not hasattr(sales_invoice, "get_asset"):
 		sales_invoice.get_asset = lambda self, item: frappe.get_doc("Asset", item.asset)
+
+	original = sales_invoice.on_submit
+	if "process_asset_depreciation" in original.__code__.co_names:
+		return sales_invoice
+
+	@functools.wraps(original)
+	def on_submit(self):
+		# For the others, the original calls the on_submit of ERPNext
+		if not cint(self.is_pos) and not self.is_return:
+			self.process_asset_depreciation()
+		return original(self)
+
+	sales_invoice.on_submit = on_submit
 	return sales_invoice
+
+
+def do_nothing(original):
+	"""Replace a function whose work is already done, see sell_assets_like_erpnext."""
+
+	@functools.wraps(original)
+	def already_done(*args, **kwargs):
+		return None
+
+	return already_done
+
+
+def use_invoice_date(original):
+	"""Date the entries of a sold asset like its invoice. The original leaves the date of the day."""
+
+	@functools.wraps(original)
+	def get_gl_entries(
+		asset, selling_amount=0, finance_book=None, voucher_type=None, voucher_no=None, date=None
+	):
+		date = date or frappe.db.get_value(voucher_type, voucher_no, "posting_date")
+		return original(asset, selling_amount, finance_book, voucher_type, voucher_no, date)
+
+	return get_gl_entries
 
 
 def use_erpnext_due_dates(original):
@@ -181,7 +220,17 @@ FIXES = (
 	("F4", f"{DOCTYPES}.transaction_log.transaction_log", "TransactionLog", hash_stored_data),
 	("F4", f"{REPORTS}.transaction_log_report.transaction_log_report", "get_data", get_report_data),
 	("F5", "erpnext_france.controllers.party", "get_payment_term_details", use_erpnext_due_dates),
-	("F7", f"{OVERRIDES}.sales_invoice_down_payment", "SalesInvoiceDownPayment", add_get_asset),
+	("F7", f"{OVERRIDES}.sales_invoice_down_payment", "SalesInvoiceDownPayment", sell_assets_like_erpnext),
+	("F7", f"{OVERRIDES}.sales_invoice_down_payment", "depreciate_asset", do_nothing),
+	("F7", f"{OVERRIDES}.sales_invoice_down_payment", "reset_depreciation_schedule", do_nothing),
+	(
+		"F7",
+		f"{OVERRIDES}.sales_invoice_down_payment",
+		"reverse_depreciation_entry_made_after_disposal",
+		do_nothing,
+	),
+	("F7", f"{OVERRIDES}.sales_invoice_down_payment", "get_gl_entries_on_asset_disposal", use_invoice_date),
+	("F7", f"{OVERRIDES}.sales_invoice_down_payment", "get_gl_entries_on_asset_regain", use_invoice_date),
 	(
 		"F9",
 		f"{DOCTYPES}.accounting_journal.accounting_journal",
