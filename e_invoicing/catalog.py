@@ -1,50 +1,86 @@
-"""Public web catalog (/catalogue), from the published Catalog Items.
+"""Catalog data for the company website. The website has its own design: this only gives data.
 
-Visitors have no access to the Catalog Item table: only what `get_entries` returns reaches the page. A
-hidden price must never be part of it.
+	GET /api/method/e_invoicing.catalog.get_catalog?offer=rental
+	Authorization: token <api_key>:<api_secret>
+
+	{"message": {"currency": "EUR", "prices_include_vat": false, "items": [{
+		"id": "a1b2c3", "name": "CL5", "brand": "Yamaha", "offer": "rental", "category": "Consoles",
+		"type": {"fr": "Console numérique", "en": "Digital mixing console"},
+		"description": {"fr": "..."}, "price": 150.0, "photo": "/files/cl5.png"
+	}]}}
+
+`name`, `brand` and `type` have the format of the website's equipment list. `price` is without VAT, for one
+day if the offer is "rental", and null when it must be "on request". `items` is in display order.
+
+The key belongs to a user whose only role is ROLE, and stays on the website's server. That role has no
+access to the Catalog Item table itself: only what `get_catalog` returns can leave the ERP, so a hidden
+price must never be part of it.
 """
 
+import re
+
 import frappe
-from frappe.utils import flt, fmt_money, getdate, strip_html
+from frappe.utils import flt, getdate, strip_html
 
 from e_invoicing.renting_price import PRICE_LIST as RENTING_PRICE_LIST
 
+ROLE = "Catalogue Site Web"
 RENTAL = "Location"
+OFFERS = {RENTAL: "rental", "Vente": "sale"}
 
 
-def get_entries():
+@frappe.whitelist(methods=["GET"])
+def get_catalog(offer=None):
+	"""Return the published entries, all of them or only "rental" or "sale"."""
+	frappe.only_for((ROLE, "System Manager"))
+
 	rows = frappe.get_all(
 		"Catalog Item",
 		filters={"published": 1},
-		fields=["title", "category", "image", "description", "offer", "item", "price", "hide_price"],
+		fields=[
+			*("name", "title", "brand", "type_fr", "type_en", "category", "offer", "item", "price"),
+			*("hide_price", "photo", "description_fr", "description_en"),
+		],
 		order_by="position asc, title asc",
 	)
-	return [
-		frappe._dict(
-			title=row.title,
-			category=row.category or "Autres",
-			image=get_public_image(row.image),
-			description=strip_html(row.description or "").strip(),
-			offer=row.offer,
-			price=get_price_label(row),
-		)
-		for row in rows
-	]
+	items = [get_entry(row) for row in rows if not offer or OFFERS[row.offer] == offer]
+	return {"currency": "EUR", "prices_include_vat": False, "items": items}
 
 
-def get_public_image(url):
+def get_entry(row):
+	return {
+		"id": row.name,
+		"name": row.title,
+		"brand": row.brand or "",
+		"type": localized(row.type_fr, row.type_en),
+		"category": row.category or "",
+		"description": localized(to_text(row.description_fr), to_text(row.description_en)),
+		"offer": OFFERS[row.offer],
+		"price": get_price(row),
+		"photo": get_public_photo(row.photo),
+	}
+
+
+def localized(french, english):
+	texts = {"fr": (french or "").strip(), "en": (english or "").strip()}
+	return {language: text for language, text in texts.items() if text}
+
+
+def to_text(html):
+	lines = strip_html(re.sub(r"<br\s*/?>|</(?:p|div|li|h\d)>", "\n", html or "")).splitlines()
+	return "\n".join(line.strip() for line in lines if line.strip())
+
+
+def get_public_photo(url):
 	url = url or ""
-	return url if url.startswith(("/files/", "/assets/", "https://")) else None
+	return url if url.startswith(("/files/", "https://")) else None
 
 
-def get_price_label(row):
-	"""Return the price to show, or None for "price on request"."""
+def get_price(row):
+	"""Return the price without VAT, or None for "price on request"."""
 	if row.hide_price:
 		return None
-	price = flt(row.price) or get_item_price(row.item, row.offer)
-	if not price:
-		return None
-	return f"{fmt_money(price, currency='EUR')} HT" + (" / jour" if row.offer == RENTAL else "")
+	return flt(row.price) or get_item_price(row.item, row.offer) or None
 
 
 def get_item_price(item, offer):

@@ -181,6 +181,7 @@ doc_events = {
 # Every migrate resets these records to the version in the fixtures folder. After changing one in the
 # ERP, save it in the app with: bench --site ERP export-fixtures --app e_invoicing
 fixtures = [
+	{"dt": "Role", "filters": [["name", "in", ("Catalogue Site Web",)]]},
 	{
 		"dt": "Client Script",
 		"filters": [
