@@ -45,6 +45,7 @@ app_license = "unlicense"
 # include js in doctype views
 doctype_js = {
 	"Fiscal Year": "public/js/fiscal_year.js",
+	"Item": "public/js/item.js",
 	"Quotation": "public/js/rental.js",
 	"Sales Invoice": ["public/js/sales_invoice.js", "public/js/rental.js"],
 	"Sales Order": "public/js/rental.js",
@@ -149,6 +150,7 @@ doc_events = {
             "e_invoicing.erpnext_france_fixes.before_validate",
             "e_invoicing.due_dates.before_validate",
         ],
+        "before_cancel": "e_invoicing.pennylane.block_cancel",
         "on_submit": "e_invoicing.utils.attach_factur_x_pdf",
         "on_cancel": "e_invoicing.transaction_log.log_cancellation",
     },
@@ -218,6 +220,15 @@ fixtures = [
 					"Sales Invoice Item-custom_tarif_base_location",
 					"Sales Order Item-custom_nombre_de_jours",
 					"Sales Order Item-custom_tarif_base_location",
+					"Sales Invoice-custom_pennylane_section",
+					"Sales Invoice-custom_pennylane_status",
+					"Sales Invoice-custom_pennylane_message",
+					"Sales Invoice-custom_pennylane_column",
+					"Sales Invoice-custom_pennylane_sent_on",
+					"Sales Invoice-custom_pennylane_id",
+					"Sales Invoice-custom_pennylane_test",
+					"Sales Invoice-custom_pennylane_company",
+					"Customer-custom_adresse_electronique",
 				),
 			]
 		],
@@ -239,6 +250,8 @@ after_migrate = ["e_invoicing.erpnext_france_fixes.after_migrate"]
 
 # Scheduled Tasks
 # ---------------
+
+scheduler_events = {"hourly_long": ["e_invoicing.pennylane.refresh_all"]}
 
 # scheduler_events = {
 # 	"all": [

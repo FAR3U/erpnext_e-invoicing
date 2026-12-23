@@ -21,6 +21,17 @@ FALLBACK_IBAN = ""
 
 NOTE = "Type de transaction : Services. Conditions de paiement de la TVA : Sur les encaissements"
 
+# Mentions that the French rules ask for (BR-FR-05). Keep them in line with the printed invoice.
+LEGAL_NOTES = {
+	"PMD": "En cas de retard de paiement, pénalités de retard de 3 fois le taux d'intérêt légal.",
+	"PMT": "En cas de retard de paiement, indemnité forfaitaire pour frais de recouvrement de 40 €.",
+	"AAB": "Pas d'escompte pour paiement anticipé.",
+}
+
+# Type of transaction (BT-23): services, not paid yet or already paid
+SERVICES = "S1"
+SERVICES_PAID = "S2"
+
 EU_COUNTRY_CODES = frozenset(
 	"AT BE BG CY CZ DE DK EE ES FI FR GR HR HU IE IT LT LU LV MT NL PL PT RO SE SI SK".split()
 )
@@ -100,6 +111,20 @@ def get_iban(doc):
 	return compact(iban) or FALLBACK_IBAN
 
 
+def get_siren(*numbers):
+	"""Return the first 9 digits of the first valid SIRET or SIREN."""
+	for value in numbers:
+		value = compact(value)
+		if value.isascii() and value.isdigit() and len(value) in (9, 14):
+			return value[:9]
+	return ""
+
+
+def get_siret(value):
+	value = compact(value)
+	return value if get_siren(value) and len(value) == 14 else ""
+
+
 def get_seller(doc):
 	company = frappe.get_cached_doc("Company", doc.company)
 	vat_number = compact(company.get("tax_id"))
@@ -108,33 +133,46 @@ def get_seller(doc):
 
 	return frappe._dict(
 		name=doc.company,
-		siret=compact(company.get("siret")),
+		siret=get_siret(company.get("siret")),
+		siren=get_siren(company.get("siret")),
+		electronic_address=get_siren(company.get("siret")),
 		vat_number=vat_number,
 		address=get_address(doc.get("company_address")),
 	)
 
 
 def get_buyer(doc):
-	siret = doc.get("siret") or doc.get("custom_siret")
-	if not siret:
-		siret = frappe.db.get_value("Customer", doc.customer, "siret")
+	customer = (
+		frappe.db.get_value(
+			"Customer", doc.customer, ["siret", "siren", "custom_adresse_electronique"], as_dict=True
+		)
+		or frappe._dict()
+	)
+	siret = doc.get("siret") or doc.get("custom_siret") or customer.siret
+	siren = get_siren(siret, customer.siren)
 
 	return frappe._dict(
 		name=doc.get("customer_name") or doc.customer,
-		siret=compact(siret),
+		siret=get_siret(siret),
+		siren=siren,
+		# In the French directory, the address of a company is its SIREN unless it chose another one
+		electronic_address=compact(customer.custom_adresse_electronique) or siren,
 		vat_number=compact(doc.get("tax_id")),
 		address=get_address(doc.get("customer_address")),
 	)
 
 
 def get_party_xml(element, party):
-	siret = tag("ID", party.siret, 'schemeID="0002"')
+	siret = tag("GlobalID", party.siret, 'schemeID="0009"')
+	siren = tag("ID", party.siren, 'schemeID="0002"')
+	electronic_address = tag("URIID", party.electronic_address, 'schemeID="0225"')
 	vat_number = tag("ID", party.vat_number, 'schemeID="VA"')
 	address = party.address
 	return f"""
 			<ram:{element}>
+				{siret}
 				{tag("Name", party.name)}
-				{f"<ram:SpecifiedLegalOrganization>{siret}</ram:SpecifiedLegalOrganization>" if siret else ""}
+				{f"<ram:SpecifiedLegalOrganization>{siren}</ram:SpecifiedLegalOrganization>" if siren else ""}
 				<ram:PostalTradeAddress>
 					{tag("PostcodeCode", address.zip)}
 					{tag("LineOne", address.line1)}
@@ -142,6 +180,7 @@ def get_party_xml(element, party):
 					{tag("CityName", address.city)}
 					{tag("CountryID", address.country)}
 				</ram:PostalTradeAddress>
+				{f"<ram:URIUniversalCommunication>{electronic_address}</ram:URIUniversalCommunication>" if electronic_address else ""}
 				{f"<ram:SpecifiedTaxRegistration>{vat_number}</ram:SpecifiedTaxRegistration>" if vat_number else ""}
 			</ram:{element}>"""
 
@@ -403,6 +442,19 @@ def get_original_invoice_xml(doc, is_credit_note):
 			</ram:InvoiceReferencedDocument>"""
 
 
+def get_notes_xml():
+	notes = [f"<ram:IncludedNote>{tag('Content', NOTE)}</ram:IncludedNote>"]
+	for code, text in LEGAL_NOTES.items():
+		notes.append(f"<ram:IncludedNote>{tag('Content', text)}{tag('SubjectCode', code)}</ram:IncludedNote>")
+	return "\n\t\t".join(notes)
+
+
+def get_transaction_type(doc, totals):
+	# The French rules only accept "already paid" with a due date and nothing left to pay
+	is_paid = totals.prepaid == totals.grand_total and not totals.due and doc.get("due_date")
+	return SERVICES_PAID if is_paid else SERVICES
+
+
 def get_invoice_xml_content(doc):
 	"""Return the EN 16931 XML of a Sales Invoice, or raise FacturXError if it would be wrong."""
 	is_credit_note = bool(cint(doc.get("is_return")))
@@ -437,7 +489,7 @@ def get_invoice_xml_content(doc):
 	xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
 	<rsm:ExchangedDocumentContext>
 		<ram:BusinessProcessSpecifiedDocumentContextParameter>
-			<ram:ID>A1</ram:ID>
+			<ram:ID>{get_transaction_type(doc, totals)}</ram:ID>
 		</ram:BusinessProcessSpecifiedDocumentContextParameter>
 		<ram:GuidelineSpecifiedDocumentContextParameter>
 			<ram:ID>urn:cen.eu:en16931:2017</ram:ID>
@@ -447,7 +499,7 @@ def get_invoice_xml_content(doc):
 		{tag("ID", doc.name)}
 		<ram:TypeCode>{381 if is_credit_note else 380}</ram:TypeCode>
 		{date_tag("IssueDateTime", doc.posting_date)}
-		<ram:IncludedNote>{tag("Content", NOTE)}</ram:IncludedNote>
+		{get_notes_xml()}
 	</rsm:ExchangedDocument>
 	<rsm:SupplyChainTradeTransaction>
 		{"".join(get_line_xml(index, line) for index, line in enumerate(lines, start=1))}
@@ -647,8 +699,12 @@ def attach_factur_x_pdf(doc, method=None):
 @frappe.whitelist(methods=["POST"])
 def regenerate_factur_x(name):
 	"""Create the Factur-X file again, from the button on a submitted Sales Invoice."""
+	from e_invoicing import pennylane
+
 	doc = frappe.get_doc("Sales Invoice", name)
 	doc.check_permission("write")
 	if doc.docstatus != 1:
 		frappe.throw(_("The invoice must be submitted."))
+	if pennylane.is_locked(doc):
+		frappe.throw(_("This invoice was sent to Pennylane: its Factur-X file can no longer change."))
 	return attach_factur_x_pdf(doc)

@@ -1,0 +1,48 @@
+{
+ "actions": [],
+ "creation": "2026-12-23 19:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "token",
+  "site"
+ ],
+ "fields": [
+  {
+   "fieldname": "token",
+   "fieldtype": "Password",
+   "label": "Jeton d'accès (API V2)",
+   "description": "Dans Pennylane : Paramètres > Connectivité > Développeurs. Droit nécessaire : lecture et écriture des factures clients. Commencez par le jeton d'un compte de test."
+  },
+  {
+   "fieldname": "site",
+   "fieldtype": "Data",
+   "label": "Site",
+   "read_only": 1,
+   "description": "Le jeton ne sert que sur ce site : une copie de l'ERP ne peut pas envoyer de factures."
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-12-23 19:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Factur-X",
+ "name": "Pennylane Settings",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "email": 1,
+   "print": 1,
+   "read": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 1,
+ "issingle": 1
+}

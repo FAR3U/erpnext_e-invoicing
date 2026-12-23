@@ -98,6 +98,7 @@ def simple_invoice(**kwargs):
 class FacturXTestCase(unittest.TestCase):
 	def setUp(self):
 		self.buyer_country = "France"
+		self.customer = None
 		self.company = frappe._dict(tax_id="FR 32 123 456 789", siret="123 456 789 00012")
 
 		def get_doc(doctype, name):
@@ -114,6 +115,8 @@ class FacturXTestCase(unittest.TestCase):
 				return {"France": "fr", "Belgium": "be", "Switzerland": "ch"}[name]
 			if doctype == "Sales Invoice":
 				return "2026-12-01"
+			if doctype == "Customer":
+				return self.customer
 			return None
 
 		db = MagicMock()
@@ -132,8 +135,10 @@ class FacturXTestCase(unittest.TestCase):
 		for element in ET.fromstring(xml).iter():
 			if not element.tag.endswith("ApplicableHeaderTradeDelivery"):
 				self.assertTrue(len(element) or (element.text or "").strip(), f"empty tag: {element.tag}")
-		validate(xml)
-		return ET.fromstring(xml)
+		root = ET.fromstring(xml)
+		is_french = root.find(".//ram:BuyerTradeParty/ram:URIUniversalCommunication", NS) is not None
+		validate(xml, is_french)
+		return root
 
 	def texts(self, root, path):
 		return [element.text for element in root.findall(f".//{path}", NS)]
@@ -178,6 +183,37 @@ class TestXml(FacturXTestCase):
 		root = self.build(simple_invoice(tax_id=None, siret=None, customer_address=None))
 		self.assertEqual(self.texts(root, "ram:BuyerTradeParty/ram:SpecifiedTaxRegistration/ram:ID"), [])
 		self.assertEqual(self.texts(root, "ram:BuyerTradeParty/ram:SpecifiedLegalOrganization/ram:ID"), [])
+
+	def test_french_identifiers(self):
+		root = self.build(simple_invoice())
+		for party, siret in (("Seller", "12345678900012"), ("Buyer", "98765432100017")):
+			path = f"ram:{party}TradeParty"
+			self.assertEqual(self.text(root, f"{path}/ram:GlobalID"), siret)
+			self.assertEqual(self.text(root, f"{path}/ram:SpecifiedLegalOrganization/ram:ID"), siret[:9])
+			self.assertEqual(self.text(root, f"{path}/ram:URIUniversalCommunication/ram:URIID"), siret[:9])
+
+	def test_siren_and_electronic_address_of_the_customer(self):
+		self.customer = frappe._dict(siren="987 654 321", custom_adresse_electronique="987654321_COMPTA")
+		root = self.build(simple_invoice(siret=None))
+		path = "ram:BuyerTradeParty"
+		self.assertEqual(self.texts(root, f"{path}/ram:GlobalID"), [])
+		self.assertEqual(self.text(root, f"{path}/ram:SpecifiedLegalOrganization/ram:ID"), "987654321")
+		self.assertEqual(
+			self.text(root, f"{path}/ram:URIUniversalCommunication/ram:URIID"), "987654321_COMPTA"
+		)
+
+	def test_wrong_siret_is_left_out(self):
+		self.assertEqual(utils.get_siren("1234", None, "12345678A00012"), "")
+
+	def test_legal_notes(self):
+		root = self.build(simple_invoice())
+		self.assertEqual(self.texts(root, "ram:IncludedNote/ram:SubjectCode"), ["PMD", "PMT", "AAB"])
+
+	def test_transaction_type(self):
+		path = "ram:BusinessProcessSpecifiedDocumentContextParameter/ram:ID"
+		self.assertEqual(self.text(self.build(simple_invoice()), path), "S1")
+		self.assertEqual(self.text(self.build(simple_invoice(total_advance=300.0)), path), "S1")
+		self.assertEqual(self.text(self.build(simple_invoice(total_advance=1200.0)), path), "S2")
 
 	def test_two_vat_rates(self):
 		items = [make_item(1, 1000.0), make_item(2, 200.0, qty=4, rate_20=False)]
@@ -444,7 +480,7 @@ class TestPdf(FacturXTestCase):
 _validators = {}
 
 
-def validate(xml):
+def validate(xml, is_french):
 	folder = os.environ.get("FACTURX_SCHEMA_DIR")
 	if not folder:
 		return
@@ -474,3 +510,25 @@ def validate(xml):
 	failures = [failure for failure in failures if "PEPPOL-EN16931-R008" not in failure]
 	if failures:
 		raise AssertionError("EN 16931 rules: " + "; ".join(failures))
+	if is_french:
+		validate_french_rules(folder, node)
+
+
+def validate_french_rules(folder, node):
+	"""BR-FR-Flux2-Schematron-CII.xslt, from github.com/fnfempe/France_RFE (Factur-X/EN16931/2xslt)."""
+	from lxml import etree
+
+	path = os.path.join(folder, "BR-FR-Flux2-Schematron-CII.xslt")
+	if not os.path.exists(path):
+		return
+	if "french" not in _validators:
+		_validators["french"] = (
+			_validators["processor"].new_xslt30_processor().compile_stylesheet(stylesheet_file=path)
+		)
+	report = etree.fromstring(_validators["french"].transform_to_string(xdm_node=node).encode())
+	svrl = "{http://purl.oclc.org/dsdl/svrl}"
+	if not list(report.iter(f"{svrl}fired-rule")):
+		raise AssertionError("the French rules did not run")
+	failures = [" ".join("".join(item.itertext()).split()) for item in report.iter(f"{svrl}failed-assert")]
+	if failures:
+		raise AssertionError("French rules: " + "; ".join(failures))
