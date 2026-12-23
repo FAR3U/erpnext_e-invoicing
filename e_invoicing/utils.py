@@ -1,0 +1,563 @@
+"""Factur-X (EN 16931) invoices: builds the XML, embeds it in the printed PDF and attaches the result."""
+
+import io
+import json
+from decimal import ROUND_HALF_UP, Decimal
+from xml.sax.saxutils import escape
+
+import frappe
+from frappe import _
+from frappe.utils import cint, flt, getdate
+
+try:
+	from pypdf import PdfReader, PdfWriter
+except ImportError:
+	from PyPDF2 import PdfReader, PdfWriter
+
+PRINT_FORMAT = "Facture Location FAIR"
+
+# Used while no Bank Account of the company has an IBAN. Remove it once that is filled in.
+FALLBACK_IBAN = ""
+
+NOTE = "Type de transaction : Services. Conditions de paiement de la TVA : Sur les encaissements"
+
+EU_COUNTRY_CODES = frozenset(
+	"AT BE BG CY CZ DE DK EE ES FI FR GR HR HU IE IT LT LU LV MT NL PL PT RO SE SI SK".split()
+)
+
+STANDARD = "S"
+REVERSE_CHARGE = "AE"
+
+
+class FacturXError(Exception):
+	"""The invoice cannot be described correctly in Factur-X. The message is shown to the user."""
+
+
+# --- Formatting ---
+
+
+def to_decimal(value):
+	return Decimal(str(value or 0))
+
+
+def money(value):
+	return to_decimal(value).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+def number(value, max_decimals=6):
+	"""At least 2 decimals, and more only when needed."""
+	value = to_decimal(value).quantize(Decimal(1).scaleb(-max_decimals), rounding=ROUND_HALF_UP)
+	integer, decimals = f"{value:f}".split(".")
+	return f"{integer}.{decimals.rstrip('0').ljust(2, '0')}"
+
+
+def clean(value):
+	if value is None:
+		return ""
+	return escape(str(value).strip(), {'"': "&quot;", "'": "&apos;"})
+
+
+def compact(value):
+	return "".join(str(value or "").split())
+
+
+def tag(name, value, attributes=""):
+	"""An XML element, or nothing if the value is empty: empty elements break the EN 16931 rules."""
+	value = clean(value)
+	if not value:
+		return ""
+	return f"<ram:{name}{' ' + attributes if attributes else ''}>{value}</ram:{name}>"
+
+
+def date_tag(name, date, type_prefix="udt"):
+	return (
+		f'<ram:{name}><{type_prefix}:DateTimeString format="102">'
+		f"{getdate(date).strftime('%Y%m%d')}</{type_prefix}:DateTimeString></ram:{name}>"
+	)
+
+
+# --- Parties ---
+
+
+def get_iso_country(country_name):
+	code = frappe.db.get_value("Country", country_name, "code") if country_name else None
+	return (code or "FR").upper()
+
+
+def get_address(name):
+	address = frappe.get_doc("Address", name) if name else frappe._dict()
+	return frappe._dict(
+		zip=address.get("pincode"),
+		city=address.get("city"),
+		line1=address.get("address_line1"),
+		line2=address.get("address_line2"),
+		country=get_iso_country(address.get("country")),
+	)
+
+
+def get_iban(doc):
+	iban = frappe.db.get_value("Bank Account", {"company": doc.company, "is_default": 1}, "iban")
+	return compact(iban) or FALLBACK_IBAN
+
+
+def get_seller(doc):
+	company = frappe.get_cached_doc("Company", doc.company)
+	vat_number = compact(company.get("tax_id"))
+	if not vat_number:
+		raise FacturXError(_("The VAT number (Tax ID) of company {0} is missing.").format(doc.company))
+
+	return frappe._dict(
+		name=doc.company,
+		siret=compact(company.get("siret")),
+		vat_number=vat_number,
+		address=get_address(doc.get("company_address")),
+	)
+
+
+def get_buyer(doc):
+	siret = doc.get("siret") or doc.get("custom_siret")
+	if not siret:
+		siret = frappe.db.get_value("Customer", doc.customer, "siret")
+
+	return frappe._dict(
+		name=doc.get("customer_name") or doc.customer,
+		siret=compact(siret),
+		vat_number=compact(doc.get("tax_id")),
+		address=get_address(doc.get("customer_address")),
+	)
+
+
+def get_party_xml(element, party):
+	siret = tag("ID", party.siret, 'schemeID="0002"')
+	vat_number = tag("ID", party.vat_number, 'schemeID="VA"')
+	address = party.address
+	return f"""
+			<ram:{element}>
+				{tag("Name", party.name)}
+				{f"<ram:SpecifiedLegalOrganization>{siret}</ram:SpecifiedLegalOrganization>" if siret else ""}
+				<ram:PostalTradeAddress>
+					{tag("PostcodeCode", address.zip)}
+					{tag("LineOne", address.line1)}
+					{tag("LineTwo", address.line2)}
+					{tag("CityName", address.city)}
+					{tag("CountryID", address.country)}
+				</ram:PostalTradeAddress>
+				{f"<ram:SpecifiedTaxRegistration>{vat_number}</ram:SpecifiedTaxRegistration>" if vat_number else ""}
+			</ram:{element}>"""
+
+
+# --- VAT ---
+
+
+def parse_json(value):
+	if isinstance(value, str):
+		return json.loads(value) if value.strip() else {}
+	return value or {}
+
+
+def check_tax_rows(doc):
+	"""Refuse charges that would be missing from the XML, or counted as VAT."""
+	for tax in doc.get("taxes") or []:
+		if tax.get("ecotax") or tax.charge_type not in ("Actual", "On Net Total"):
+			raise FacturXError(
+				_("The tax row {0} ({1}) is not supported: only VAT on the net amount is.").format(
+					tax.idx, tax.get("description") or tax.account_head
+				)
+			)
+
+
+def get_item_vat_rate(doc, item):
+	"""VAT rate of a line.
+
+	erpnext_france stores VAT as a fixed amount and leaves the rate of the tax row empty, so the rate
+	comes from the item's own tax template or from the detail per item, before the tax row.
+	"""
+	item_tax_rate = parse_json(item.get("item_tax_rate"))
+	key = item.get("item_code") or item.get("item_name")
+	rates = []
+
+	for tax in doc.get("taxes") or []:
+		detail = parse_json(tax.get("item_wise_tax_detail")).get(key)
+		if isinstance(item_tax_rate, dict) and tax.account_head in item_tax_rate:
+			rate = item_tax_rate[tax.account_head]
+		elif isinstance(detail, list):
+			rate = detail[0]
+		elif tax.charge_type == "On Net Total":
+			rate = tax.rate
+		else:
+			rate = 0
+		if flt(rate):
+			rates.append(to_decimal(rate))
+
+	if len(rates) > 1:
+		raise FacturXError(_("Line {0} has several VAT rates.").format(item.idx))
+	return rates[0] if rates else Decimal(0)
+
+
+def get_vat_category(rate, buyer, line_idx):
+	if rate:
+		return STANDARD
+
+	country = buyer.address.country
+	if country != "FR" and country in EU_COUNTRY_CODES and buyer.vat_number:
+		return REVERSE_CHARGE
+
+	raise FacturXError(
+		_(
+			"Line {0} has no VAT. This is only supported for a customer in another EU country, with a VAT number."
+		).format(line_idx)
+	)
+
+
+def get_trade_tax_xml(vat, element="ApplicableTradeTax", amounts=False):
+	"""Without amounts for a line or an allowance, with them for the breakdown of the invoice."""
+	calculated = f"<ram:CalculatedAmount>{vat.tax}</ram:CalculatedAmount>" if amounts else ""
+	basis = f"<ram:BasisAmount>{vat.basis}</ram:BasisAmount>" if amounts else ""
+	reason = code = ""
+	if amounts and vat.category == REVERSE_CHARGE:
+		reason = tag("ExemptionReason", "Autoliquidation")
+		code = tag("ExemptionReasonCode", "VATEX-EU-AE")
+	return (
+		f"<ram:{element}>{calculated}<ram:TypeCode>VAT</ram:TypeCode>{reason}{basis}"
+		f"<ram:CategoryCode>{vat.category}</ram:CategoryCode>{code}"
+		f"<ram:RateApplicablePercent>{number(vat.rate)}</ram:RateApplicablePercent></ram:{element}>"
+	)
+
+
+# --- Lines and totals ---
+
+
+def get_lines(doc, buyer, sign):
+	"""Lines without VAT, after the line discount and before the discount on the whole invoice."""
+	prices_include_vat = any(cint(tax.get("included_in_print_rate")) for tax in doc.get("taxes") or [])
+	rates = [get_item_vat_rate(doc, item) for item in doc.get("items")]
+
+	lines = []
+	for item, rate in zip(doc.get("items"), rates):  # noqa: B905
+		# When prices include VAT, only net_amount is without VAT. It is also after every discount.
+		net_amount = sign * money(item.net_amount)
+		amount = net_amount if prices_include_vat else sign * money(item.amount)
+
+		if not amount and not rate:
+			# a free line has no VAT of its own: it follows the rest of the invoice
+			rate = max(rates)
+
+		qty = sign * to_decimal(item.qty) or Decimal(1)
+		price = amount / qty
+		if price < 0:
+			# EN 16931 forbids negative prices: the quantity carries the sign
+			price, qty = -price, -qty
+
+		list_price = to_decimal(item.get("price_list_rate"))
+		has_discount = not prices_include_vat and list_price - price >= Decimal("0.005")
+
+		lines.append(
+			frappe._dict(
+				name=item.get("item_name") or item.get("item_code") or item.get("description"),
+				qty=qty,
+				price=price,
+				list_price=list_price if has_discount else None,
+				amount=amount,
+				net_amount=net_amount,
+				rate=rate,
+				category=get_vat_category(rate, buyer, item.idx),
+			)
+		)
+	return lines
+
+
+def get_vat_breakdown(doc, lines, sign):
+	"""One entry per VAT category and rate, with its share of the discount on the whole invoice."""
+	groups = {}
+	for line in lines:
+		vat = groups.setdefault(
+			(line.category, line.rate),
+			frappe._dict(category=line.category, rate=line.rate, basis=Decimal(0), allowance=Decimal(0)),
+		)
+		vat.basis += line.net_amount
+		vat.allowance += line.amount - line.net_amount
+
+	breakdown = list(groups.values())
+	for vat in breakdown:
+		vat.tax = money(vat.basis * vat.rate / 100)
+
+	# ERPNext may round to one more or one less cent than the sum per rate
+	expected = sign * money(doc.total_taxes_and_charges)
+	difference = expected - sum(vat.tax for vat in breakdown)
+	if abs(difference) > Decimal("0.01") * len(breakdown):
+		raise FacturXError(
+			_("The taxes of the invoice ({0}) do not match its VAT rates ({1}).").format(
+				expected, expected - difference
+			)
+		)
+	max(breakdown, key=lambda vat: vat.tax).tax += difference
+	return breakdown
+
+
+def get_totals(doc, lines, breakdown, sign):
+	totals = frappe._dict(
+		lines=sum(line.amount for line in lines),
+		allowance=sum(vat.allowance for vat in breakdown),
+		basis=sum(vat.basis for vat in breakdown),
+		tax=sum(vat.tax for vat in breakdown),
+	)
+	totals.grand_total = totals.basis + totals.tax
+
+	# With prices including VAT, ERPNext keeps up to 5 cents of rounding outside net and tax amounts
+	prices_include_vat = any(cint(tax.get("included_in_print_rate")) for tax in doc.get("taxes") or [])
+	tolerance = Decimal("0.05") if prices_include_vat else Decimal(0)
+	expected = sign * money(doc.grand_total)
+	if abs(totals.grand_total - expected) > tolerance:
+		raise FacturXError(
+			_("The total of the invoice ({0}) does not match its lines and VAT ({1}).").format(
+				expected, totals.grand_total
+			)
+		)
+
+	payable = sign * money(doc.get("rounded_total") or doc.grand_total)
+	paid = money(doc.get("total_advance"))
+	if cint(doc.get("is_pos")):
+		paid += sign * money(doc.get("paid_amount"))
+
+	totals.rounding = payable - totals.grand_total
+	totals.prepaid = min(paid, payable)
+	totals.due = payable - totals.prepaid
+	return totals
+
+
+# --- XML ---
+
+
+def get_line_xml(index, line):
+	gross_price = ""
+	if line.list_price:
+		gross_price = f"""
+					<ram:GrossPriceProductTradePrice>
+						<ram:ChargeAmount>{number(line.list_price)}</ram:ChargeAmount>
+						<ram:AppliedTradeAllowanceCharge>
+							<ram:ChargeIndicator><udt:Indicator>false</udt:Indicator></ram:ChargeIndicator>
+							<ram:ActualAmount>{number(line.list_price - line.price)}</ram:ActualAmount>
+						</ram:AppliedTradeAllowanceCharge>
+					</ram:GrossPriceProductTradePrice>"""
+
+	return f"""
+		<ram:IncludedSupplyChainTradeLineItem>
+			<ram:AssociatedDocumentLineDocument>
+				<ram:LineID>{index}</ram:LineID>
+			</ram:AssociatedDocumentLineDocument>
+			<ram:SpecifiedTradeProduct>
+				{tag("Name", line.name)}
+			</ram:SpecifiedTradeProduct>
+			<ram:SpecifiedLineTradeAgreement>{gross_price}
+				<ram:NetPriceProductTradePrice>
+					<ram:ChargeAmount>{number(line.price)}</ram:ChargeAmount>
+					<ram:BasisQuantity unitCode="C62">1.00</ram:BasisQuantity>
+				</ram:NetPriceProductTradePrice>
+			</ram:SpecifiedLineTradeAgreement>
+			<ram:SpecifiedLineTradeDelivery>
+				<ram:BilledQuantity unitCode="C62">{number(line.qty)}</ram:BilledQuantity>
+			</ram:SpecifiedLineTradeDelivery>
+			<ram:SpecifiedLineTradeSettlement>
+				{get_trade_tax_xml(line)}
+				<ram:SpecifiedTradeSettlementLineMonetarySummation>
+					<ram:LineTotalAmount>{line.amount}</ram:LineTotalAmount>
+				</ram:SpecifiedTradeSettlementLineMonetarySummation>
+			</ram:SpecifiedLineTradeSettlement>
+		</ram:IncludedSupplyChainTradeLineItem>"""
+
+
+def get_allowance_xml(vat):
+	if not vat.allowance:
+		return ""
+	return f"""
+			<ram:SpecifiedTradeAllowanceCharge>
+				<ram:ChargeIndicator><udt:Indicator>{"false" if vat.allowance > 0 else "true"}</udt:Indicator></ram:ChargeIndicator>
+				<ram:ActualAmount>{abs(vat.allowance)}</ram:ActualAmount>
+				<ram:Reason>{"Remise globale" if vat.allowance > 0 else "Majoration"}</ram:Reason>
+				{get_trade_tax_xml(vat, "CategoryTradeTax")}
+			</ram:SpecifiedTradeAllowanceCharge>"""
+
+
+def get_payment_means_xml(doc, is_credit_note):
+	# On a credit note, our IBAN would ask the customer to pay
+	if is_credit_note:
+		return ""
+	return f"""
+			<ram:SpecifiedTradeSettlementPaymentMeans>
+				<ram:TypeCode>30</ram:TypeCode>
+				<ram:PayeePartyCreditorFinancialAccount>
+					{tag("IBANID", get_iban(doc))}
+				</ram:PayeePartyCreditorFinancialAccount>
+			</ram:SpecifiedTradeSettlementPaymentMeans>"""
+
+
+def get_original_invoice_xml(doc, is_credit_note):
+	original = doc.get("return_against")
+	if not is_credit_note or not original:
+		return ""
+	posting_date = frappe.db.get_value("Sales Invoice", original, "posting_date")
+	date = date_tag("FormattedIssueDateTime", posting_date, "qdt") if posting_date else ""
+	return f"""
+			<ram:InvoiceReferencedDocument>
+				{tag("IssuerAssignedID", original)}{date}
+			</ram:InvoiceReferencedDocument>"""
+
+
+def get_invoice_xml_content(doc):
+	"""Return the EN 16931 XML of a Sales Invoice, or raise FacturXError if it would be wrong."""
+	is_credit_note = bool(cint(doc.get("is_return")))
+	# ERPNext stores credit notes as negative amounts, EN 16931 expects positive ones
+	sign = -1 if is_credit_note else 1
+
+	check_tax_rows(doc)
+	seller = get_seller(doc)
+	buyer = get_buyer(doc)
+	lines = get_lines(doc, buyer, sign)
+	breakdown = get_vat_breakdown(doc, lines, sign)
+	totals = get_totals(doc, lines, breakdown, sign)
+
+	allowance_total = sum(vat.allowance for vat in breakdown if vat.allowance > 0)
+	charge_total = -sum(vat.allowance for vat in breakdown if vat.allowance < 0)
+	currency = clean(doc.currency)
+
+	payment_terms = ""
+	if doc.get("due_date"):
+		payment_terms = (
+			f"<ram:SpecifiedTradePaymentTerms>{date_tag('DueDateDateTime', doc.due_date)}"
+			"</ram:SpecifiedTradePaymentTerms>"
+		)
+	rounding = f"<ram:RoundingAmount>{totals.rounding}</ram:RoundingAmount>" if totals.rounding else ""
+	prepaid = f"<ram:TotalPrepaidAmount>{totals.prepaid}</ram:TotalPrepaidAmount>" if totals.prepaid else ""
+
+	xml = f"""<?xml version="1.0" encoding="UTF-8"?>
+<rsm:CrossIndustryInvoice xmlns:rsm="urn:un:unece:uncefact:data:standard:CrossIndustryInvoice:100"
+	xmlns:ram="urn:un:unece:uncefact:data:standard:ReusableAggregateBusinessInformationEntity:100"
+	xmlns:udt="urn:un:unece:uncefact:data:standard:UnqualifiedDataType:100"
+	xmlns:qdt="urn:un:unece:uncefact:data:standard:QualifiedDataType:100"
+	xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+	<rsm:ExchangedDocumentContext>
+		<ram:BusinessProcessSpecifiedDocumentContextParameter>
+			<ram:ID>A1</ram:ID>
+		</ram:BusinessProcessSpecifiedDocumentContextParameter>
+		<ram:GuidelineSpecifiedDocumentContextParameter>
+			<ram:ID>urn:cen.eu:en16931:2017</ram:ID>
+		</ram:GuidelineSpecifiedDocumentContextParameter>
+	</rsm:ExchangedDocumentContext>
+	<rsm:ExchangedDocument>
+		{tag("ID", doc.name)}
+		<ram:TypeCode>{381 if is_credit_note else 380}</ram:TypeCode>
+		{date_tag("IssueDateTime", doc.posting_date)}
+		<ram:IncludedNote>{tag("Content", NOTE)}</ram:IncludedNote>
+	</rsm:ExchangedDocument>
+	<rsm:SupplyChainTradeTransaction>
+		{"".join(get_line_xml(index, line) for index, line in enumerate(lines, start=1))}
+		<ram:ApplicableHeaderTradeAgreement>
+			{get_party_xml("SellerTradeParty", seller)}
+			{get_party_xml("BuyerTradeParty", buyer)}
+		</ram:ApplicableHeaderTradeAgreement>
+		<ram:ApplicableHeaderTradeDelivery/>
+		<ram:ApplicableHeaderTradeSettlement>
+			{tag("PaymentReference", doc.name)}
+			<ram:InvoiceCurrencyCode>{currency}</ram:InvoiceCurrencyCode>
+			{get_payment_means_xml(doc, is_credit_note)}
+			{"".join(get_trade_tax_xml(vat, amounts=True) for vat in breakdown)}
+			{"".join(get_allowance_xml(vat) for vat in breakdown)}
+			{payment_terms}
+			<ram:SpecifiedTradeSettlementHeaderMonetarySummation>
+				<ram:LineTotalAmount>{totals.lines}</ram:LineTotalAmount>
+				<ram:ChargeTotalAmount>{money(charge_total)}</ram:ChargeTotalAmount>
+				<ram:AllowanceTotalAmount>{money(allowance_total)}</ram:AllowanceTotalAmount>
+				<ram:TaxBasisTotalAmount>{totals.basis}</ram:TaxBasisTotalAmount>
+				<ram:TaxTotalAmount currencyID="{currency}">{totals.tax}</ram:TaxTotalAmount>
+				{rounding}
+				<ram:GrandTotalAmount>{totals.grand_total}</ram:GrandTotalAmount>
+				{prepaid}
+				<ram:DuePayableAmount>{totals.due}</ram:DuePayableAmount>
+			</ram:SpecifiedTradeSettlementHeaderMonetarySummation>
+			{get_original_invoice_xml(doc, is_credit_note)}
+		</ram:ApplicableHeaderTradeSettlement>
+	</rsm:SupplyChainTradeTransaction>
+</rsm:CrossIndustryInvoice>"""
+	return xml.encode("utf-8")
+
+
+# --- PDF ---
+
+
+def generate_facturx_internal(pdf_bytes, xml_bytes):
+	writer = PdfWriter()
+	for page in PdfReader(io.BytesIO(pdf_bytes)).pages:
+		writer.add_page(page)
+	writer.add_attachment("factur-x.xml", xml_bytes)
+
+	output = io.BytesIO()
+	writer.write(output)
+	return output.getvalue()
+
+
+def build_factur_x_pdf(doc):
+	from frappe.utils.pdf import get_pdf
+
+	# The XML first: it is quick, and it refuses the invoices that cannot be described
+	xml = get_invoice_xml_content(doc)
+	pdf = get_pdf(frappe.get_print(doc.doctype, doc.name, print_format=PRINT_FORMAT))
+	return generate_facturx_internal(pdf, xml)
+
+
+def save_factur_x_pdf(doc, content):
+	"""Attach the PDF as a private file, in place of the previous one."""
+	previous = frappe.get_all(
+		"File",
+		filters={
+			"attached_to_doctype": doc.doctype,
+			"attached_to_name": doc.name,
+			"file_name": ["like", f"{doc.name}_Factur-X%.pdf"],
+		},
+		pluck="name",
+	)
+	for name in previous:
+		frappe.delete_doc("File", name, ignore_permissions=True)
+
+	return frappe.get_doc(
+		{
+			"doctype": "File",
+			"file_name": f"{doc.name}_Factur-X.pdf",
+			"attached_to_doctype": doc.doctype,
+			"attached_to_name": doc.name,
+			"is_private": 1,
+			"content": content,
+		}
+	).insert(ignore_permissions=True)
+
+
+def attach_factur_x_pdf(doc, method=None):
+	"""Runs when a Sales Invoice is submitted. A failure warns the user but never blocks the invoice."""
+	try:
+		file = save_factur_x_pdf(doc, build_factur_x_pdf(doc))
+	except Exception as error:
+		frappe.log_error(
+			title=f"Factur-X: {doc.name}"[:140],
+			message=frappe.get_traceback(),
+			reference_doctype=doc.doctype,
+			reference_name=doc.name,
+		)
+		reason = clean(error) if isinstance(error, FacturXError) else _("See the Error Log for details.")
+		frappe.msgprint(
+			_("The Factur-X file of {0} was not created.").format(clean(doc.name)) + "<br>" + reason,
+			title=_("Factur-X"),
+			indicator="orange",
+		)
+		return None
+
+	frappe.msgprint(_("Factur-X created: {0}").format(clean(file.file_name)), alert=True, indicator="green")
+	return file.file_url
+
+
+@frappe.whitelist(methods=["POST"])
+def regenerate_factur_x(name):
+	"""Create the Factur-X file again, from the button on a submitted Sales Invoice."""
+	doc = frappe.get_doc("Sales Invoice", name)
+	doc.check_permission("write")
+	if doc.docstatus != 1:
+		frappe.throw(_("The invoice must be submitted."))
+	return attach_factur_x_pdf(doc)

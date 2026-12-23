@@ -43,7 +43,10 @@ app_license = "unlicense"
 # page_js = {"page" : "public/js/file.js"}
 
 # include js in doctype views
-# doctype_js = {"doctype" : "public/js/doctype.js"}
+doctype_js = {
+	"Fiscal Year": "public/js/fiscal_year.js",
+	"Sales Invoice": "public/js/sales_invoice.js",
+}
 # doctype_list_js = {"doctype" : "public/js/doctype_list.js"}
 # doctype_tree_js = {"doctype" : "public/js/doctype_tree.js"}
 # doctype_calendar_js = {"doctype" : "public/js/doctype_calendar.js"}
@@ -137,13 +140,84 @@ app_license = "unlicense"
 # ---------------
 # Hook on document methods and events
 
-# doc_events = {
-# 	"*": {
-# 		"on_update": "method",
-# 		"on_cancel": "method",
-# 		"on_trash": "method"
-# 	}
-# }
+doc_events = {
+ 	"Sales Invoice": {
+        "before_validate": "e_invoicing.erpnext_france_fixes.before_validate",
+        "on_submit": "e_invoicing.utils.attach_factur_x_pdf"
+    },
+    "Quotation": {
+        "before_validate": "e_invoicing.erpnext_france_fixes.before_validate",
+    },
+    "Sales Order": {
+        "before_validate": "e_invoicing.erpnext_france_fixes.before_validate",
+    },
+    "Payment Entry": {
+        "before_validate": "e_invoicing.erpnext_france_fixes.before_validate",
+    },
+    "Item": {
+        "on_update": "e_invoicing.renting_price.update_renting_price",
+    },
+ }
+
+# Every migrate resets these records to the version in the fixtures folder. After changing one in the
+# ERP, save it in the app with: bench --site ERP export-fixtures --app e_invoicing
+fixtures = [
+	{
+		"dt": "Client Script",
+		"filters": [
+			[
+				"name",
+				"in",
+				("Auto Create Renting Price", "Due Date", "Invoice Coefficient", "Quote Coefficient"),
+			]
+		],
+	},
+	{
+		"dt": "Custom Field",
+		"filters": [
+			[
+				"name",
+				"in",
+				(
+					"Item-custom_standard_renting_rate",
+					"Quotation-custom_section_break_wbdoy",
+					"Quotation-custom_durée_de_location",
+					"Quotation-custom_column_break_n9c4s",
+					"Quotation-custom_remise_globale_materiel",
+					"Quotation-custom_details_coefficients",
+					"Quotation Item-custom_section_break_qwo55",
+					"Quotation Item-custom_affectation",
+					"Quotation Item-custom_nombre_de_jours",
+					"Quotation Item-custom_tarif_base_location",
+					"Sales Invoice-custom_siret",
+					"Sales Invoice-custom_section_break_ruk7b",
+					"Sales Invoice-custom_durée_de_location",
+					"Sales Invoice-custom_column_break_4sdxw",
+					"Sales Invoice-custom_remise_globale_materiel",
+					"Sales Invoice-custom_details_coefficients",
+					"Sales Invoice Item-custom_section_break_vasl4",
+					"Sales Invoice Item-custom_affectation",
+					"Sales Invoice Item-custom_nombre_de_jours",
+					"Sales Invoice Item-custom_tarif_base_location",
+					"Sales Order Item-custom_nombre_de_jours",
+				),
+			]
+		],
+	},
+	{
+		"dt": "Print Format",
+		"filters": [
+			[
+				"name",
+				"in",
+				("Devis Location Fair", "Facture Location FAIR", "Facture Location Fair Compacte"),
+			]
+		],
+	},
+]
+
+before_migrate = ["e_invoicing.erpnext_france_fixes.apply_fixes"]
+after_migrate = ["e_invoicing.erpnext_france_fixes.after_migrate"]
 
 # Scheduled Tasks
 # ---------------
@@ -196,12 +270,12 @@ app_license = "unlicense"
 
 # Request Events
 # ----------------
-# before_request = ["e_invoicing.utils.before_request"]
+before_request = ["e_invoicing.erpnext_france_fixes.apply_fixes"]
 # after_request = ["e_invoicing.utils.after_request"]
 
 # Job Events
 # ----------
-# before_job = ["e_invoicing.utils.before_job"]
+before_job = ["e_invoicing.erpnext_france_fixes.apply_fixes"]
 # after_job = ["e_invoicing.utils.after_job"]
 
 # User Data Protection
