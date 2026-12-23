@@ -16,9 +16,6 @@ PRINT_FORMAT = "Facture Location FAIR"
 
 XML_FILE_NAME = "factur-x.xml"
 
-# Used while no Bank Account of the company has an IBAN. Remove it once that is filled in.
-FALLBACK_IBAN = ""
-
 NOTE = "Type de transaction : Services. Conditions de paiement de la TVA : Sur les encaissements"
 
 # Mentions that the French rules ask for (BR-FR-05). Keep them in line with the printed invoice.
@@ -107,8 +104,12 @@ def get_address(name):
 
 
 def get_iban(doc):
-	iban = frappe.db.get_value("Bank Account", {"company": doc.company, "is_default": 1}, "iban")
-	return compact(iban) or FALLBACK_IBAN
+	"""Return the IBAN of the company's default Bank Account. The print formats read the same one."""
+	filters = {"company": doc.company, "is_default": 1, "is_company_account": 1, "disabled": 0}
+	iban = compact(frappe.db.get_value("Bank Account", filters, "iban"))
+	if not iban:
+		raise FacturXError(_("The default Bank Account of company {0} has no IBAN.").format(doc.company))
+	return iban
 
 
 def get_siren(*numbers):

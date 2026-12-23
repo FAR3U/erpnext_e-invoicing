@@ -92,7 +92,7 @@ class TestPrintFormats(unittest.TestCase):
 		docs = json.loads((FIXTURES / "print_format.json").read_text(encoding="utf-8"))
 		cls.formats = {doc["name"]: doc["html"] for doc in docs}
 
-	def render(self, html, **kwargs):
+	def render(self, html, bank=None, company=None, **kwargs):
 		values = {
 			"item_code": "X",
 			"item_name": "X",
@@ -121,7 +121,11 @@ class TestPrintFormats(unittest.TestCase):
 				**kwargs,
 			}
 		)
-		frappe = SimpleNamespace(get_doc=lambda *args: Row())
+		values = {"Bank Account": bank, "Legal Form": "SAS, société par actions simplifiée"}
+		frappe = SimpleNamespace(
+			get_doc=lambda *args: Row(**{"legal_form": None, "capital": None, **(company or {})}),
+			db=SimpleNamespace(get_value=lambda doctype, *args, **kwargs: values[doctype]),
+		)
 		return SandboxedEnvironment().from_string(html).render(doc=doc, frappe=frappe, letter_head="")
 
 	def test_unit_price_falls_back_on_the_first_non_zero_amount(self):
@@ -156,6 +160,24 @@ class TestPrintFormats(unittest.TestCase):
 				item = {"price_list_rate": 100.0, "rate": 100.0, "amount": 100.0}
 				self.assertIn("Remise supplémentaire", self.render(html, item=item, discount_amount=10.0))
 				self.assertNotIn("Remise supplémentaire", self.render(html, item=item))
+
+	def test_bank_details_come_from_the_bank_account(self):
+		bank = Row(bank="Test Bank", iban="FR7630006000011234567890189", swift_number="TESTFRPP")
+		for name, html in self.formats.items():
+			with self.subTest(format=name):
+				page = self.render(html, item={}, bank=bank)
+				for expected in ("Test Bank", "FR76 3000 6000 0112 3456 7890 189", "TESTFRPP"):
+					self.assertIn(expected, page)
+				page = self.render(html, item={}, bank=Row(bank="Test Bank", iban=None, swift_number=None))
+				self.assertNotIn("Coordonnées Bancaires", page)
+				self.assertEqual(page.count("<div"), page.count("</div>"))
+
+	def test_legal_form_and_capital_come_from_the_company(self):
+		for name, html in self.formats.items():
+			with self.subTest(format=name):
+				page = self.render(html, item={}, company={"legal_form": "5710", "capital": 1000.0})
+				self.assertIn("SAS au capital de 1000.00 €", page)
+				self.assertNotIn("au capital de", self.render(html, item={}))
 
 	def test_legal_reference(self):
 		for html in self.formats.values():

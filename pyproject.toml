@@ -1,7 +1,7 @@
 [project]
 name = "e_invoicing"
 authors = [
-    { name = "e_invoicing contributors", email = ""}
+    { name = "e_invoicing contributors"}
 ]
 description = "Factur-X"
 requires-python = ">=3.10"

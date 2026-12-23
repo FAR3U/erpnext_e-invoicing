@@ -99,6 +99,7 @@ class FacturXTestCase(unittest.TestCase):
 	def setUp(self):
 		self.buyer_country = "France"
 		self.customer = None
+		self.iban = "FR76 3000 6000 0112 3456 7890 189"
 		self.company = frappe._dict(tax_id="FR 32 123 456 789", siret="123 456 789 00012")
 
 		def get_doc(doctype, name):
@@ -117,6 +118,8 @@ class FacturXTestCase(unittest.TestCase):
 				return "2026-12-01"
 			if doctype == "Customer":
 				return self.customer
+			if doctype == "Bank Account":
+				return self.iban
 			return None
 
 		db = MagicMock()
@@ -176,6 +179,14 @@ class TestXml(FacturXTestCase):
 
 	def test_company_without_vat_number_is_refused(self):
 		self.company.tax_id = None
+		with self.assertRaises(utils.FacturXError):
+			utils.get_invoice_xml_content(simple_invoice())
+
+	def test_iban_is_the_one_of_the_bank_account(self):
+		self.assertEqual(self.text(self.build(simple_invoice()), "ram:IBANID"), "FR7630006000011234567890189")
+
+	def test_company_without_iban_is_refused(self):
+		self.iban = None
 		with self.assertRaises(utils.FacturXError):
 			utils.get_invoice_xml_content(simple_invoice())
 

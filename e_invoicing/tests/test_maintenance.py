@@ -15,7 +15,7 @@ class TestLeftoverRows(unittest.TestCase):
 		with patch.object(maintenance, "frappe") as frappe, redirect_stdout(output):
 			frappe.db.exists.side_effect = lambda doctype, name: name in existing
 			frappe.get_all.side_effect = lambda table, filters, pluck: [f"{table}/{filters['parent']}"]
-			maintenance.leftover_invoice_rows(**kwargs)
+			maintenance.leftover_invoice_rows(["F-TEST-1", "F-TEST-2"], **kwargs)
 		return frappe, output.getvalue()
 
 	def test_lists_by_default(self):

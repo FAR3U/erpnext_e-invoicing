@@ -3,8 +3,8 @@
 Both functions only list what they would do, unless called with `delete` or `apply` set to 1. They
 print problems instead of raising, because `bench execute` runs a function again when it fails.
 
-	bench --site ERP execute e_invoicing.maintenance.leftover_invoice_rows
-	bench --site ERP execute e_invoicing.maintenance.leftover_invoice_rows --kwargs "{'delete': 1}"
+	bench --site ERP execute e_invoicing.maintenance.leftover_invoice_rows --kwargs "{'invoices': ['F-1']}"
+	bench --site ERP execute e_invoicing.maintenance.leftover_invoice_rows --kwargs "{'invoices': ['F-1'], 'delete': 1}"
 	bench --site ERP execute e_invoicing.maintenance.protect_facturx_files
 	bench --site ERP execute e_invoicing.maintenance.protect_facturx_files --kwargs "{'apply': 1}"
 """
@@ -15,17 +15,17 @@ from pathlib import Path
 import frappe
 from frappe.utils import cint
 
-# Invoices removed in January 2026 without their child rows (D1 in Thoughts/REVIEW.md)
-LEFTOVER_INVOICES = ("F-TEST-1", "F-TEST-2")
 LEFTOVER_TABLES = ("Sales Taxes and Charges", "Payment Schedule")
 
 # <invoice>_Factur-X.pdf, or with the 6-character suffix added by Frappe
 FACTURX_FILE = re.compile(r"(?P<invoice>F-.+)_Factur-X(?:[0-9a-f]{6})?\.pdf")
 
 
-def leftover_invoice_rows(delete=0):
-	"""List, or delete, the child rows left by LEFTOVER_INVOICES. Skip an invoice that exists."""
-	for invoice in LEFTOVER_INVOICES:
+def leftover_invoice_rows(invoices, delete=0):
+	"""List, or delete, the child rows of invoices removed without them. Skip an invoice that exists."""
+	if isinstance(invoices, str):
+		invoices = [invoices]
+	for invoice in invoices:
 		if frappe.db.exists("Sales Invoice", invoice):
 			print(f"{invoice}: this invoice exists, nothing touched. Check its taxes and payment schedule.")
 			continue
@@ -41,7 +41,7 @@ def leftover_invoice_rows(delete=0):
 			print(f"{invoice}: {'deleted' if cint(delete) else 'would delete'} {table} {', '.join(rows)}")
 
 	if not cint(delete):
-		print("Nothing was changed. Run again with --kwargs \"{'delete': 1}\" to delete.")
+		print("Nothing was changed. Add 'delete': 1 to --kwargs to delete.")
 
 
 def protect_facturx_files(apply=0):
