@@ -60,7 +60,33 @@ class TestErpnextFranceFixes(unittest.TestCase):
 			def get_asset(self, item):
 				return "upstream"
 
-		self.assertEqual(fixes.add_get_asset(SalesInvoice)().get_asset(None), "upstream")
+			def set_asset_status(self, asset):
+				pass
+
+		self.assertEqual(fixes.repair_asset_sale(SalesInvoice)().get_asset(None), "upstream")
+
+	def test_only_a_sold_asset_keeps_its_disposal_date(self):
+		class SalesInvoice:
+			def __init__(self, is_return, docstatus):
+				self.is_return, self.docstatus = is_return, docstatus
+
+			def get_disposal_date(self):
+				return "2027-03-31"
+
+			def set_asset_status(self, asset):
+				asset.status_set = True
+
+		fixes.repair_asset_sale(SalesInvoice)
+		for is_return, docstatus, date in (
+			(0, 1, "2027-03-31"),
+			(0, 2, None),
+			(1, 1, None),
+			(1, 2, "2027-03-31"),
+		):
+			asset = MagicMock()
+			SalesInvoice(is_return, docstatus).set_asset_status(asset)
+			asset.db_set.assert_called_once_with("disposal_date", date)
+			self.assertIs(asset.status_set, True)
 
 	def test_a_sold_asset_is_not_depreciated_again(self):
 		# The call of erpnext_france lacks an argument that ERPNext now requires

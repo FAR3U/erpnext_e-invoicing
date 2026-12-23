@@ -45,13 +45,24 @@ def check_terms_without_payment_access(original):
 	return functools.wraps(original)(function)
 
 
-def add_get_asset(sales_invoice):
-	"""Add the method that erpnext_france calls but ERPNext no longer has.
+def repair_asset_sale(sales_invoice):
+	"""Let an invoice that sells a fixed asset be submitted, then cancelled.
 
-	Without it, an invoice that sells a fixed asset cannot be submitted.
+	erpnext_france calls `get_asset`, which ERPNext no longer has. It also writes the disposal date as
+	if every invoice was being submitted, so a cancelled sale would leave its date on the asset.
 	"""
 	if not hasattr(sales_invoice, "get_asset"):
 		sales_invoice.get_asset = lambda self, item: frappe.get_doc("Asset", item.asset)
+
+	original = sales_invoice.set_asset_status
+
+	@functools.wraps(original)
+	def set_asset_status(self, asset):
+		sold = self.docstatus == (2 if self.is_return else 1)
+		asset.db_set("disposal_date", self.get_disposal_date() if sold else None)
+		return original(self, asset)
+
+	sales_invoice.set_asset_status = set_asset_status
 	return sales_invoice
 
 
@@ -137,7 +148,7 @@ FIXES = (
 	),
 	("F4", f"{DOCTYPES}.transaction_log.transaction_log", "TransactionLog", hash_stored_data),
 	("F4", f"{REPORTS}.transaction_log_report.transaction_log_report", "get_data", get_report_data),
-	("F7", SALES_INVOICE, "SalesInvoiceFrance", add_get_asset),
+	("F7", SALES_INVOICE, "SalesInvoiceFrance", repair_asset_sale),
 	("F7", SALES_INVOICE, "depreciate_asset", do_nothing),
 	("F7", SALES_INVOICE, "reset_depreciation_schedule", do_nothing),
 	("F7", SALES_INVOICE, "reverse_depreciation_entry_made_after_disposal", do_nothing),
