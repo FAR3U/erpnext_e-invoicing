@@ -2,7 +2,8 @@
 
 import frappe
 from erpnext.accounts.party import get_payment_terms_template
-from erpnext.controllers.accounts_controller import get_discount_date, get_due_date, get_payment_terms
+from erpnext.controllers.accounts_controller import get_discount_date, get_due_date
+from erpnext_france.controllers.party import compute_france_due_date, get_payment_terms
 from frappe.utils import add_days, cint, flt, getdate
 
 
@@ -84,7 +85,7 @@ def update_due_dates(doc):
 	if new == old == in_form:
 		return
 
-	if all(row.get("due_date_based_on") for row in rows):
+	if all(row.get("due_date_based_on") or row.get("custom_due_date_based_on_france") for row in rows):
 		if any(_follows_terms(rows, dates) for dates in (old, in_form)):
 			_move_rows(doc, rows, new)
 	elif len(rows) == 1 and not template and not rows[0].get("payment_term"):
@@ -129,7 +130,14 @@ def _signature(rows):
 
 def _row_due_date(row, dates):
 	start, earliest = dates
-	return max(getdate(get_due_date(row, start)), earliest)
+	# "End of the month" and the like exist only in erpnext_france
+	due_date = compute_france_due_date(
+		row.get("custom_due_date_based_on_france"),
+		start,
+		row.get("credit_days"),
+		row.get("custom_end_of_month_day"),
+	)
+	return max(getdate(due_date or get_due_date(row, start)), earliest)
 
 
 def _follows_terms(rows, dates):

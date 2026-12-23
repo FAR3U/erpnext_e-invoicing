@@ -3,7 +3,7 @@
 French e-invoicing for [ERPNext](https://github.com/frappe/erpnext) v15, on top of
 [erpnext_france](https://github.com/scopen-coop/erpnext_france).
 
-> **Status: in development.** The code is tested with a simulated Frappe only. Try it on a test site first.
+> **Status: in development.** Every change is tested on a new ERPNext v15 site. Try it on a test site first.
 
 ## What it does
 
@@ -15,7 +15,8 @@ French e-invoicing for [ERPNext](https://github.com/frappe/erpnext) v15, on top 
 - **FEC**: legal accounting export, from a button on Fiscal Year.
 - **Due dates**: the due dates of a draft follow its payment terms and its date.
 - **Fixes for erpnext_france**: replaced in memory, so that app stays unmodified. The list is `FIXES` in
-  `e_invoicing/erpnext_france_fixes.py`.
+  `e_invoicing/erpnext_france_fixes.py`. They need the version of December 2026 or later: after an update,
+  `bench migrate` warns about each fix that no longer finds its target.
 
 ## Installation
 
@@ -53,6 +54,7 @@ legal mentions as the XML: check your print format.
 
 Code style is checked with [pre-commit](https://pre-commit.com/#installation): run `pre-commit install` in the
 app folder. Tests: `bench --site <test-site> run-tests --app e_invoicing`.
+GitHub runs them on a new site with a French company at each push.
 
 ## License
 

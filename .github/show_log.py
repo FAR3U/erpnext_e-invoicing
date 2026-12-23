@@ -11,6 +11,7 @@ print(text)
 
 level, size = ("notice", 1500) if status == "success" else ("error", 30000)
 end = text[-size:]
+# The end first: GitHub only keeps the first ten
 for part in [end[i : i + 6000] for i in range(0, len(end), 6000)]:
 	message = part.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
 	print(f"::{level} title=End of the log::{message}")

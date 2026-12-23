@@ -256,3 +256,24 @@ class TestUpdateDueDates(DueDateTestCase):
 				self.assertEqual(self.save(doc), [day(1, 22, 2027)] * 2)
 		submitted = self.draft("30 days", docstatus=1)
 		self.assertEqual(self.save(self.edit(submitted, posting_date=day(12, 1))), [day(1, 22, 2027)] * 2)
+
+
+class TestFrenchTerms(DueDateTestCase):
+	def test_end_of_month_follows_the_date_of_the_invoice(self):
+		def row(due_date):
+			return Fake(
+				payment_term="30 days, end of month",
+				invoice_portion=100,
+				custom_due_date_based_on_france="Day(s) after invoice date, end of month",
+				credit_days=30,
+				due_date=due_date,
+			)
+
+		def end_of_month(based_on, start, days, end_of_month_day):
+			return {day(1, 10, 2027): day(2, 28, 2027), day(2, 10, 2027): day(3, 31, 2027)}[start]
+
+		previous = invoice(posting_date=day(1, 10, 2027), payment_schedule=[row(day(2, 28, 2027))])
+		doc = invoice(previous, posting_date=day(2, 10, 2027), payment_schedule=[row(day(2, 28, 2027))])
+		with patch.object(due_dates, "compute_france_due_date", side_effect=end_of_month):
+			due_dates.before_validate(doc)
+		self.assertEqual(doc.due_date, day(3, 31, 2027))

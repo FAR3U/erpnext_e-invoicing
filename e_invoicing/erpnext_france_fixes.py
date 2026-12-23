@@ -6,6 +6,9 @@ function where possible, so changes made upstream still apply.
 
 `apply_fixes` runs from hooks.py and does the work once per process. If an update removes or renames
 a function, that fix is skipped and reported by `bench migrate`.
+
+They are written for the version-15 branch of erpnext_france of December 2026. The IDs are those of our
+review; a missing one is a bug that erpnext_france has fixed since.
 """
 
 import functools
@@ -14,46 +17,9 @@ from importlib import import_module
 from threading import RLock
 
 import frappe
-from frappe.utils import cint
 
 from e_invoicing.transaction_log import get_report_data, hash_stored_data
 from e_invoicing.vat import keep_erpnext_vat, restore_vat_rows
-
-
-def use_ledger_outstanding(original):
-	"""Do not overwrite the outstanding amount of an invoice when it is paid.
-
-	ERPNext already calculates it from the Payment Ledger. The original recalculates it from the
-	current payment only: 400 then 600 on an invoice of 1000 leaves 400. It is kept for the final
-	invoice of a down payment, which relies on it.
-	"""
-
-	@functools.wraps(original)
-	def set_paid_amount_of_linked_invoice(doc, method=None):
-		references = doc.get("references") or []
-		if not references or references[0].get("reference_doctype") != "Sales Invoice":
-			return
-
-		is_final_invoice = frappe.db.exists(
-			"Sales Invoice Advance",
-			{
-				"parenttype": "Sales Invoice",
-				"parent": references[0].get("reference_name"),
-				"is_down_payment": 1,
-			},
-		)
-		if is_final_invoice:
-			return original(doc, method)
-
-	return set_paid_amount_of_linked_invoice
-
-
-def skip_rename_during_submit(doctype):
-	"""Do nothing: the original commits in the middle of the submission of a Sales Invoice.
-
-	If a later step failed, the invoice stayed submitted without its transaction log entry.
-	ERPNext renames the entries every hour from its scheduler.
-	"""
 
 
 class FrappeWithoutListPermissions:
@@ -79,33 +45,22 @@ def check_terms_without_payment_access(original):
 	return functools.wraps(original)(function)
 
 
-def sell_assets_like_erpnext(sales_invoice):
-	"""Let an invoice sell a fixed asset.
+def add_get_asset(sales_invoice):
+	"""Add the method that erpnext_france calls but ERPNext no longer has.
 
-	The original calls a method that ERPNext no longer has, and depreciates the asset while it builds
-	the accounting entries. ERPNext now does that before, in `process_asset_depreciation`, which the
-	original `on_submit` does not call. DO_NOTHING removes the old calls.
+	Without it, an invoice that sells a fixed asset cannot be submitted.
 	"""
 	if not hasattr(sales_invoice, "get_asset"):
 		sales_invoice.get_asset = lambda self, item: frappe.get_doc("Asset", item.asset)
-
-	original = sales_invoice.on_submit
-	if "process_asset_depreciation" in original.__code__.co_names:
-		return sales_invoice
-
-	@functools.wraps(original)
-	def on_submit(self):
-		# For the others, the original calls the on_submit of ERPNext
-		if not cint(self.is_pos) and not self.is_return:
-			self.process_asset_depreciation()
-		return original(self)
-
-	sales_invoice.on_submit = on_submit
 	return sales_invoice
 
 
 def do_nothing(original):
-	"""Replace a function whose work is already done, see sell_assets_like_erpnext."""
+	"""Do not depreciate a sold asset a second time.
+
+	ERPNext does it in `process_asset_depreciation`, before the accounting entries. The original does
+	it again while it builds them, with calls that fail since ERPNext added an argument.
+	"""
 
 	@functools.wraps(original)
 	def already_done(*args, **kwargs):
@@ -127,34 +82,6 @@ def use_invoice_date(original):
 	return get_gl_entries
 
 
-def use_erpnext_due_dates(original):
-	"""Give a due date to the ordinary payment terms chosen by hand.
-
-	The original only knows the terms used before invoicing. It is kept for those.
-	"""
-
-	# No functools.wraps: Frappe would read the original signature and drop `bill_date`
-	@frappe.whitelist()
-	def get_payment_term_details(
-		term,
-		posting_date=None,
-		grand_total=None,
-		base_grand_total=None,
-		delivery_date=None,
-		bill_date=None,
-	):
-		from erpnext.controllers.accounts_controller import get_payment_term_details as erpnext_details
-
-		if isinstance(term, str):
-			term_doc = frappe.get_cached_doc("Payment Term", term)
-			if not term_doc.get("payment_terms_before_invoice"):
-				return erpnext_details(term, posting_date, grand_total, base_grand_total, bill_date)
-
-		return original(term, posting_date, grand_total, base_grand_total, delivery_date)
-
-	return get_payment_term_details
-
-
 def only_for(*roles):
 	"""Restrict a method callable from the browser to some roles."""
 
@@ -170,6 +97,18 @@ def only_for(*roles):
 	return fix
 
 
+def check_write_permission(original):
+	"""Only recalculate a document that the user can change: the original saves it without checking."""
+
+	@frappe.whitelist()
+	@functools.wraps(original)
+	def recompute_ecopart_taxes(docname, doctype="Quotation"):
+		frappe.has_permission(doctype, "write", docname, throw=True)
+		return original(docname, doctype)
+
+	return recompute_ecopart_taxes
+
+
 def check_reference_permission(original):
 	"""Only list the payments of a document that the user can read."""
 
@@ -182,35 +121,14 @@ def check_reference_permission(original):
 	return payment_entry_ref
 
 
-def keep_settings_on_migrate(original):
-	"""Do not reset the stock, print and system settings on every migrate."""
-
-	@functools.wraps(original)
-	def setup_migrate():
-		return None
-
-	return setup_migrate
-
-
-OVERRIDES = "erpnext_france.erpnext_france.overrides.doctype"
+SALES_INVOICE = "erpnext_france.erpnext_france.overrides.doctype.sales_invoice_france"
+ACCOUNTS_ROLES = ("Accounts User", "Accounts Manager", "System Manager")
 DOCTYPES = "erpnext_france.erpnext_france.doctype"
 REPORTS = "erpnext_france.erpnext_france.report"
 
 # (ID, module, function or class, fix)
 FIXES = (
 	("F1", "erpnext_france.controllers.taxes", "before_save", keep_erpnext_vat),
-	(
-		"F3a",
-		"erpnext_france.controllers.down_payment_invoice",
-		"set_paid_amount_of_linked_invoice",
-		use_ledger_outstanding,
-	),
-	(
-		"F3b",
-		f"{OVERRIDES}.sales_invoice_down_payment",
-		"rename_temporarily_named_docs",
-		lambda original: skip_rename_during_submit,
-	),
 	(
 		"F3d",
 		"erpnext_france.controllers.sales_order",
@@ -219,18 +137,21 @@ FIXES = (
 	),
 	("F4", f"{DOCTYPES}.transaction_log.transaction_log", "TransactionLog", hash_stored_data),
 	("F4", f"{REPORTS}.transaction_log_report.transaction_log_report", "get_data", get_report_data),
-	("F5", "erpnext_france.controllers.party", "get_payment_term_details", use_erpnext_due_dates),
-	("F7", f"{OVERRIDES}.sales_invoice_down_payment", "SalesInvoiceDownPayment", sell_assets_like_erpnext),
-	("F7", f"{OVERRIDES}.sales_invoice_down_payment", "depreciate_asset", do_nothing),
-	("F7", f"{OVERRIDES}.sales_invoice_down_payment", "reset_depreciation_schedule", do_nothing),
-	(
-		"F7",
-		f"{OVERRIDES}.sales_invoice_down_payment",
-		"reverse_depreciation_entry_made_after_disposal",
-		do_nothing,
+	("F7", SALES_INVOICE, "SalesInvoiceFrance", add_get_asset),
+	("F7", SALES_INVOICE, "depreciate_asset", do_nothing),
+	("F7", SALES_INVOICE, "reset_depreciation_schedule", do_nothing),
+	("F7", SALES_INVOICE, "reverse_depreciation_entry_made_after_disposal", do_nothing),
+	("F7", SALES_INVOICE, "get_gl_entries_on_asset_disposal", use_invoice_date),
+	("F7", SALES_INVOICE, "get_gl_entries_on_asset_regain", use_invoice_date),
+	("F9", "erpnext_france.controllers.taxes", "recompute_ecopart_taxes", check_write_permission),
+	*(
+		("F9", "erpnext_france.regional.france.sepa_utils", name, only_for(*ACCOUNTS_ROLES))
+		for name in (
+			"add_invoice_to_sepa_bordereau",
+			"add_invoices_to_sepa_bordereau_bulk",
+			"reconcile_bank_transaction_to_sepa_line",
+		)
 	),
-	("F7", f"{OVERRIDES}.sales_invoice_down_payment", "get_gl_entries_on_asset_disposal", use_invoice_date),
-	("F7", f"{OVERRIDES}.sales_invoice_down_payment", "get_gl_entries_on_asset_regain", use_invoice_date),
 	(
 		"F9",
 		f"{DOCTYPES}.accounting_journal.accounting_journal",
@@ -241,13 +162,13 @@ FIXES = (
 		"F9",
 		f"{DOCTYPES}.accounting_export.exporter",
 		"export_data",
-		only_for("Accounts User", "Accounts Manager", "System Manager"),
+		only_for(*ACCOUNTS_ROLES),
 	),
 	(
 		"F9",
 		"erpnext_france.controllers.mark_gl_entry_as_exported",
 		"mark_gl_entry_as_exported",
-		only_for("Accounts User", "Accounts Manager", "System Manager"),
+		only_for(*ACCOUNTS_ROLES),
 	),
 	(
 		"F9",
@@ -267,7 +188,6 @@ FIXES = (
 		"payment_entry_ref",
 		check_reference_permission,
 	),
-	("F11", "erpnext_france.setup", "setup_migrate", keep_settings_on_migrate),
 )
 
 _lock = RLock()
