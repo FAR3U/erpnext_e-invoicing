@@ -67,3 +67,15 @@ class TestHashStoredData(unittest.TestCase):
 			log.before_insert()
 		self.assertEqual((log.hashed, log.data), ("<b>text</b>", "<b>text</b>"))
 		self.assertEqual(log.checksum_version, tl.CHECKSUM_VERSION)
+
+
+class TestCancellation(unittest.TestCase):
+	def test_cancellation_is_logged(self):
+		doc = SimpleNamespace(doctype="Sales Invoice", name="F-1", docstatus=2)
+		with (
+			patch("erpnext_france.utils.transaction_log.create_transaction_log") as create,
+			patch("e_invoicing.erpnext_france_fixes.apply_fixes") as apply_fixes,
+		):
+			tl.log_cancellation(doc, "on_cancel")
+			apply_fixes.assert_called_once()
+			create.assert_called_once_with(doc, "on_cancel")

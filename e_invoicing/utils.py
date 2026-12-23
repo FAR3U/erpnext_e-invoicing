@@ -2,19 +2,19 @@
 
 import io
 import json
+from datetime import datetime, timezone
 from decimal import ROUND_HALF_UP, Decimal
 from xml.sax.saxutils import escape
 
 import frappe
 from frappe import _
 from frappe.utils import cint, flt, getdate
-
-try:
-	from pypdf import PdfReader, PdfWriter
-except ImportError:
-	from PyPDF2 import PdfReader, PdfWriter
+from pypdf import PdfReader, PdfWriter
+from pypdf.generic import ArrayObject, DecodedStreamObject, NameObject, NumberObject, TextStringObject
 
 PRINT_FORMAT = "Facture Location FAIR"
+
+XML_FILE_NAME = "factur-x.xml"
 
 # Used while no Bank Account of the company has an IBAN. Remove it once that is filled in.
 FALLBACK_IBAN = ""
@@ -484,11 +484,86 @@ def get_invoice_xml_content(doc):
 # --- PDF ---
 
 
+# Factur-X metadata, with the description of its fields that PDF/A asks for (specification, 6.3).
+# There is no pdfaid block on purpose: the PDF is not converted to PDF/A-3, so it must not claim to be.
+XMP = """<?xpacket begin="\ufeff" id="W5M0MpCehiHzreSzNTczkc9d"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/">
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+<rdf:Description rdf:about="" xmlns:fx="urn:factur-x:pdfa:CrossIndustryDocument:invoice:1p0#">
+<fx:DocumentType>INVOICE</fx:DocumentType>
+<fx:DocumentFileName>{file_name}</fx:DocumentFileName>
+<fx:Version>1.0</fx:Version>
+<fx:ConformanceLevel>EN 16931</fx:ConformanceLevel>
+</rdf:Description>
+<rdf:Description rdf:about=""
+	xmlns:pdfaExtension="http://www.aiim.org/pdfa/ns/extension/"
+	xmlns:pdfaSchema="http://www.aiim.org/pdfa/ns/schema#"
+	xmlns:pdfaProperty="http://www.aiim.org/pdfa/ns/property#">
+<pdfaExtension:schemas><rdf:Bag><rdf:li rdf:parseType="Resource">
+<pdfaSchema:schema>Factur-X PDFA Extension Schema</pdfaSchema:schema>
+<pdfaSchema:namespaceURI>urn:factur-x:pdfa:CrossIndustryDocument:invoice:1p0#</pdfaSchema:namespaceURI>
+<pdfaSchema:prefix>fx</pdfaSchema:prefix>
+<pdfaSchema:property><rdf:Seq>
+{properties}
+</rdf:Seq></pdfaSchema:property>
+</rdf:li></rdf:Bag></pdfaExtension:schemas>
+</rdf:Description>
+</rdf:RDF>
+</x:xmpmeta>
+<?xpacket end="w"?>"""
+
+XMP_PROPERTY = """<rdf:li rdf:parseType="Resource">
+<pdfaProperty:name>{name}</pdfaProperty:name>
+<pdfaProperty:valueType>Text</pdfaProperty:valueType>
+<pdfaProperty:category>external</pdfaProperty:category>
+<pdfaProperty:description>{description}</pdfaProperty:description>
+</rdf:li>"""
+
+XMP_PROPERTIES = {
+	"DocumentFileName": "The name of the embedded XML document",
+	"DocumentType": "The type of the hybrid document in capital letters, e.g. INVOICE or ORDER",
+	"Version": "The actual version of the standard applying to the embedded XML document",
+	"ConformanceLevel": "The conformance level of the embedded XML document",
+}
+
+
+def get_xmp():
+	properties = "\n".join(
+		XMP_PROPERTY.format(name=name, description=description)
+		for name, description in XMP_PROPERTIES.items()
+	)
+	return XMP.format(file_name=XML_FILE_NAME, properties=properties).encode("utf-8")
+
+
+def add_factur_x_xml(writer, xml_bytes):
+	"""Embed the XML with the details that Factur-X readers look for (specification, 6.2)."""
+	embedded = writer.add_attachment(XML_FILE_NAME, xml_bytes)
+	embedded.alternative_name = TextStringObject(XML_FILE_NAME)
+	embedded.description = TextStringObject("Factur-X XML invoice")
+	embedded.subtype = NameObject("/text/xml")
+	embedded.size = NumberObject(len(xml_bytes))
+	embedded.modification_date = datetime.now(timezone.utc)
+	# "Data" and not "Alternative" or "Source": the page is not made from the XML and can show more than it.
+	# France accepts the three values for EN 16931, Germany only "Alternative" (specification, 6.2.2).
+	embedded.associated_file_relationship = NameObject("/Data")
+	writer.root_object[NameObject("/AF")] = ArrayObject([embedded.pdf_object.indirect_reference])
+
+
+def add_xmp(writer):
+	stream = DecodedStreamObject()
+	stream.set_data(get_xmp())
+	stream[NameObject("/Type")] = NameObject("/Metadata")
+	stream[NameObject("/Subtype")] = NameObject("/XML")
+	writer.root_object[NameObject("/Metadata")] = writer._add_object(stream)
+
+
 def generate_facturx_internal(pdf_bytes, xml_bytes):
 	writer = PdfWriter()
+	writer.pdf_header = "%PDF-1.7"
 	for page in PdfReader(io.BytesIO(pdf_bytes)).pages:
 		writer.add_page(page)
-	writer.add_attachment("factur-x.xml", xml_bytes)
+	add_factur_x_xml(writer, xml_bytes)
+	add_xmp(writer)
 
 	output = io.BytesIO()
 	writer.write(output)
@@ -505,7 +580,12 @@ def build_factur_x_pdf(doc):
 
 
 def save_factur_x_pdf(doc, content):
-	"""Attach the PDF as a private file, in place of the previous one."""
+	"""Attach the PDF as a private file, in place of the previous one.
+
+	Frappe removes a deleted file from the disk at once, and a rollback does not bring it back. So the
+	previous file is only deleted once the new one is committed. As both exist for a moment, Frappe may
+	add 6 characters to the new name.
+	"""
 	previous = frappe.get_all(
 		"File",
 		filters={
@@ -515,10 +595,7 @@ def save_factur_x_pdf(doc, content):
 		},
 		pluck="name",
 	)
-	for name in previous:
-		frappe.delete_doc("File", name, ignore_permissions=True)
-
-	return frappe.get_doc(
+	file = frappe.get_doc(
 		{
 			"doctype": "File",
 			"file_name": f"{doc.name}_Factur-X.pdf",
@@ -528,6 +605,20 @@ def save_factur_x_pdf(doc, content):
 			"content": content,
 		}
 	).insert(ignore_permissions=True)
+	if previous:
+		frappe.db.after_commit.add(lambda: delete_files(previous))
+	return file
+
+
+def delete_files(names):
+	"""Runs after a commit, so it needs its own. The new file is safe: a failure here is only logged."""
+	try:
+		for name in names:
+			frappe.delete_doc("File", name, ignore_permissions=True)
+	except Exception:
+		frappe.db.rollback()
+		frappe.log_error(title="Factur-X: previous file not deleted", message=frappe.get_traceback())
+	frappe.db.commit()
 
 
 def attach_factur_x_pdf(doc, method=None):

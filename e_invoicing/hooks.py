@@ -45,7 +45,9 @@ app_license = "unlicense"
 # include js in doctype views
 doctype_js = {
 	"Fiscal Year": "public/js/fiscal_year.js",
-	"Sales Invoice": "public/js/sales_invoice.js",
+	"Quotation": "public/js/rental.js",
+	"Sales Invoice": ["public/js/sales_invoice.js", "public/js/rental.js"],
+	"Sales Order": "public/js/rental.js",
 }
 # doctype_list_js = {"doctype" : "public/js/doctype_list.js"}
 # doctype_tree_js = {"doctype" : "public/js/doctype_tree.js"}
@@ -142,17 +144,32 @@ doctype_js = {
 
 doc_events = {
  	"Sales Invoice": {
-        "before_validate": "e_invoicing.erpnext_france_fixes.before_validate",
-        "on_submit": "e_invoicing.utils.attach_factur_x_pdf"
+        "before_validate": [
+            "e_invoicing.rental.check_rental_prices",
+            "e_invoicing.erpnext_france_fixes.before_validate",
+            "e_invoicing.due_dates.before_validate",
+        ],
+        "on_submit": "e_invoicing.utils.attach_factur_x_pdf",
+        "on_cancel": "e_invoicing.transaction_log.log_cancellation",
+    },
+    "Purchase Invoice": {
+        "before_validate": "e_invoicing.due_dates.before_validate",
     },
     "Quotation": {
-        "before_validate": "e_invoicing.erpnext_france_fixes.before_validate",
+        "before_validate": [
+            "e_invoicing.rental.check_rental_prices",
+            "e_invoicing.erpnext_france_fixes.before_validate",
+        ],
     },
     "Sales Order": {
-        "before_validate": "e_invoicing.erpnext_france_fixes.before_validate",
+        "before_validate": [
+            "e_invoicing.rental.check_rental_prices",
+            "e_invoicing.erpnext_france_fixes.before_validate",
+        ],
     },
     "Payment Entry": {
         "before_validate": "e_invoicing.erpnext_france_fixes.before_validate",
+        "on_cancel": "e_invoicing.transaction_log.log_cancellation",
     },
     "Item": {
         "on_update": "e_invoicing.renting_price.update_renting_price",
@@ -200,6 +217,7 @@ fixtures = [
 					"Sales Invoice Item-custom_nombre_de_jours",
 					"Sales Invoice Item-custom_tarif_base_location",
 					"Sales Order Item-custom_nombre_de_jours",
+					"Sales Order Item-custom_tarif_base_location",
 				),
 			]
 		],

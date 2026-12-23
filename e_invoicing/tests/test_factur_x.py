@@ -5,6 +5,7 @@ Set FACTURX_SCHEMA_DIR to a folder holding the EN 16931 files of the `factur-x` 
 against the official schema (needs lxml) and rules (needs saxonche).
 """
 
+import io
 import json
 import os
 import unittest
@@ -315,15 +316,45 @@ class TestAttachment(unittest.TestCase):
 
 	def test_file_is_private_and_replaces_the_previous_one(self):
 		with (
+			patch.object(utils.frappe, "db") as db,
 			patch.object(utils.frappe, "get_all", return_value=["old"]),
 			patch.object(utils.frappe, "delete_doc") as delete_doc,
 			patch.object(utils.frappe, "get_doc") as get_doc,
 		):
 			utils.save_factur_x_pdf(self.doc, b"pdf")
-		delete_doc.assert_called_once_with("File", "old", ignore_permissions=True)
+			delete_doc.assert_not_called()
+
+			after_commit = db.after_commit.add.call_args[0][0]
+			after_commit()
+			delete_doc.assert_called_once_with("File", "old", ignore_permissions=True)
+			db.commit.assert_called_once_with()
 		values = get_doc.call_args[0][0]
 		self.assertEqual((values["is_private"], values["content"]), (1, b"pdf"))
 		get_doc.return_value.insert.assert_called_once_with(ignore_permissions=True)
+
+	def test_previous_file_is_kept_when_the_new_one_is_not_saved(self):
+		with (
+			patch.object(utils.frappe, "db") as db,
+			patch.object(utils.frappe, "get_all", return_value=["old"]),
+			patch.object(utils.frappe, "delete_doc") as delete_doc,
+			patch.object(utils.frappe, "get_doc") as get_doc,
+		):
+			get_doc.return_value.insert.side_effect = OSError("disk full")
+			with self.assertRaises(OSError):
+				utils.save_factur_x_pdf(self.doc, b"pdf")
+		delete_doc.assert_not_called()
+		db.after_commit.add.assert_not_called()
+
+	def test_failed_deletion_is_logged(self):
+		with (
+			patch.object(utils.frappe, "db") as db,
+			patch.object(utils.frappe, "delete_doc", side_effect=ValueError),
+			patch.object(utils.frappe, "log_error") as log_error,
+		):
+			utils.delete_files(["old"])
+		db.rollback.assert_called_once_with()
+		log_error.assert_called_once()
+		db.commit.assert_called_once_with()
 
 	def test_regenerate_checks_permission_then_status(self):
 		doc = MagicMock(docstatus=0)
@@ -341,17 +372,73 @@ class TestAttachment(unittest.TestCase):
 			utils.regenerate_factur_x("F-TEST-0001")
 			attach.assert_called_once_with(doc)
 
+
+def make_pdf():
+	"""Two pages with visible content."""
+	writer = utils.PdfWriter()
+	for text in (b"0 0 50 50 re f", b"10 10 20 20 re f"):
+		content = utils.DecodedStreamObject()
+		content.set_data(text)
+		page = writer.add_blank_page(width=100, height=100)
+		page[utils.NameObject("/Contents")] = writer._add_object(content)
+	pdf = io.BytesIO()
+	writer.write(pdf)
+	return pdf.getvalue()
+
+
+class TestPdf(FacturXTestCase):
+	def setUp(self):
+		super().setUp()
+		self.source = make_pdf()
+		self.xml = utils.get_invoice_xml_content(simple_invoice())
+		self.result = utils.generate_facturx_internal(self.source, self.xml)
+		self.reader = utils.PdfReader(io.BytesIO(self.result))
+		self.catalog = self.reader.trailer["/Root"]
+
 	def test_xml_is_embedded_in_the_pdf(self):
-		import io
+		self.assertEqual(self.reader.attachments, {"factur-x.xml": [self.xml]})
 
-		writer = utils.PdfWriter()
-		writer.add_blank_page(width=100, height=100)
-		pdf = io.BytesIO()
-		writer.write(pdf)
+	def test_embedded_file_details(self):
+		names = self.catalog["/Names"]["/EmbeddedFiles"]["/Names"]
+		self.assertEqual((len(names), names[0]), (2, "factur-x.xml"))
+		self.assertEqual(list(self.catalog["/AF"]), [names[1]])
 
-		result = utils.generate_facturx_internal(pdf.getvalue(), b"<xml/>")
-		attachments = utils.PdfReader(io.BytesIO(result)).attachments
-		self.assertEqual(attachments["factur-x.xml"], [b"<xml/>"])
+		file = names[1].get_object()
+		self.assertEqual((file["/F"], file["/UF"]), ("factur-x.xml", "factur-x.xml"))
+		self.assertEqual(file["/AFRelationship"], "/Data")
+		stream = file["/EF"]["/F"]
+		self.assertEqual((stream["/Type"], stream["/Subtype"]), ("/EmbeddedFile", "/text/xml"))
+		self.assertEqual(stream["/Params"]["/Size"], len(self.xml))
+		self.assertRegex(stream["/Params"]["/ModDate"], r"^D:\d{14}")
+
+	def test_xmp(self):
+		stream = self.catalog["/Metadata"]
+		self.assertEqual((stream["/Type"], stream["/Subtype"]), ("/Metadata", "/XML"))
+		root = ET.fromstring(stream.get_data())
+		fx = "{urn:factur-x:pdfa:CrossIndustryDocument:invoice:1p0#}"
+		values = {e.tag[len(fx) :]: e.text for e in root.iter() if e.tag.startswith(fx)}
+		self.assertEqual(
+			values,
+			{
+				"DocumentType": "INVOICE",
+				"DocumentFileName": "factur-x.xml",
+				"Version": "1.0",
+				"ConformanceLevel": "EN 16931",
+			},
+		)
+		described = {e.text for e in root.iter("{http://www.aiim.org/pdfa/ns/property#}name")}
+		self.assertEqual(described, set(values))
+
+	def test_pdf_does_not_claim_to_be_pdf_a(self):
+		self.assertNotIn(b"pdfa/ns/id/", self.catalog["/Metadata"].get_data())
+
+	def test_pages_are_unchanged(self):
+		def pages(pdf):
+			reader = utils.PdfReader(io.BytesIO(pdf))
+			return [(page.get_contents().get_data(), page.mediabox) for page in reader.pages]
+
+		self.assertEqual(len(pages(self.result)), 2)
+		self.assertEqual(pages(self.result), pages(self.source))
 
 
 _validators = {}

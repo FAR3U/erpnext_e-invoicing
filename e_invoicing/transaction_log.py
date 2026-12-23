@@ -41,6 +41,16 @@ def hash_stored_data(transaction_log):
 	return transaction_log
 
 
+def log_cancellation(doc, method=None):
+	"""Add an entry when an invoice or a payment is cancelled. erpnext_france only logs submissions."""
+	from e_invoicing.erpnext_france_fixes import apply_fixes
+
+	from erpnext_france.utils.transaction_log import create_transaction_log
+
+	apply_fixes()
+	create_transaction_log(doc, method)
+
+
 def sha256(*parts):
 	return hashlib.sha256("".join(str(part) for part in parts).encode("utf-8")).hexdigest()
 
