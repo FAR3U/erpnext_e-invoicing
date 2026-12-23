@@ -43,9 +43,9 @@ def hash_stored_data(transaction_log):
 
 def log_cancellation(doc, method=None):
 	"""Add an entry when an invoice or a payment is cancelled. erpnext_france only logs submissions."""
-	from e_invoicing.erpnext_france_fixes import apply_fixes
-
 	from erpnext_france.utils.transaction_log import create_transaction_log
+
+	from e_invoicing.erpnext_france_fixes import apply_fixes
 
 	apply_fixes()
 	create_transaction_log(doc, method)
@@ -93,7 +93,7 @@ def check_logs(logs, last_index=None):
 
 
 def verify():
-	"""Verify the whole log. Run with: bench --site ERP execute e_invoicing.transaction_log.verify"""
+	"""Verify the whole log. Run with: bench --site <site> execute e_invoicing.transaction_log.verify"""
 	logs = frappe.get_all("Transaction Log", fields=["*"], limit_page_length=0)
 	last = frappe.db.sql("select `current` from `tabSeries` where `name` = 'TRANSACTLOG'")
 	checked = check_logs(logs, last[0][0] if last else None)

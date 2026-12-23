@@ -157,7 +157,7 @@ OVERRIDES = "erpnext_france.erpnext_france.overrides.doctype"
 DOCTYPES = "erpnext_france.erpnext_france.doctype"
 REPORTS = "erpnext_france.erpnext_france.report"
 
-# (ID in Thoughts/REVIEW.md, module, function or class, fix)
+# (ID, module, function or class, fix)
 FIXES = (
 	("F1", "erpnext_france.controllers.taxes", "before_save", keep_erpnext_vat),
 	(
@@ -257,7 +257,9 @@ def after_migrate():
 	missing = apply_fixes()
 	if missing:
 		message = "\n".join(missing)
-		print(f"WARNING: erpnext_france fixes not applied, check e_invoicing/erpnext_france_fixes.py:\n{message}")
+		print(
+			f"WARNING: erpnext_france fixes not applied, check e_invoicing/erpnext_france_fixes.py:\n{message}"
+		)
 		frappe.log_error(title="erpnext_france fixes not applied", message=message)
 
 	# F10: the erpnext_france version has wrong opening balances and ignores user restrictions

@@ -12,22 +12,23 @@ from frappe.utils import cint, flt, getdate
 from pypdf import PdfReader, PdfWriter
 from pypdf.generic import ArrayObject, DecodedStreamObject, NameObject, NumberObject, TextStringObject
 
-PRINT_FORMAT = "Facture Location FAIR"
+SETTINGS = "Factur-X Settings"
 
 XML_FILE_NAME = "factur-x.xml"
 
-NOTE = "Type de transaction : Services. Conditions de paiement de la TVA : Sur les encaissements"
-
-# Mentions that the French rules ask for (BR-FR-05). Keep them in line with the printed invoice.
-LEGAL_NOTES = {
-	"PMD": "En cas de retard de paiement, pénalités de retard de 3 fois le taux d'intérêt légal.",
-	"PMT": "En cas de retard de paiement, indemnité forfaitaire pour frais de recouvrement de 40 €.",
-	"AAB": "Pas d'escompte pour paiement anticipé.",
+# Type of operation in the settings: letter of the transaction type (BT-23), then the printed mention.
+# The letter is followed by 1, or by 2 for an invoice that is already paid.
+SERVICES = "Prestation de services"
+OPERATION_TYPES = {
+	SERVICES: ("S", "Services"),
+	"Livraison de biens": ("B", "Livraison de biens"),
+	"Mixte": ("M", "Livraison de biens et prestation de services"),
 }
 
-# Type of transaction (BT-23): services, not paid yet or already paid
-SERVICES = "S1"
-SERVICES_PAID = "S2"
+# Mentions that the French rules ask for (BR-FR-05). The settings can replace the first and the last.
+LATE_PAYMENT = "En cas de retard de paiement, pénalités de retard de 3 fois le taux d'intérêt légal."
+RECOVERY_COSTS = "En cas de retard de paiement, indemnité forfaitaire pour frais de recouvrement de 40 €."
+EARLY_PAYMENT = "Pas d'escompte pour paiement anticipé."
 
 EU_COUNTRY_CODES = frozenset(
 	"AT BE BG CY CZ DE DK EE ES FI FR GR HR HU IE IT LT LU LV MT NL PL PT RO SE SI SK".split()
@@ -419,7 +420,7 @@ def get_allowance_xml(vat):
 
 
 def get_payment_means_xml(doc, is_credit_note):
-	# On a credit note, our IBAN would ask the customer to pay
+	# On a credit note, the IBAN would ask the customer to pay
 	if is_credit_note:
 		return ""
 	return f"""
@@ -443,17 +444,31 @@ def get_original_invoice_xml(doc, is_credit_note):
 			</ram:InvoiceReferencedDocument>"""
 
 
-def get_notes_xml():
-	notes = [f"<ram:IncludedNote>{tag('Content', NOTE)}</ram:IncludedNote>"]
-	for code, text in LEGAL_NOTES.items():
+def get_operation_type(settings):
+	return OPERATION_TYPES[settings.get("operation_type") or SERVICES]
+
+
+def get_notes_xml(settings):
+	mention = f"Type de transaction : {get_operation_type(settings)[1]}."
+	if cint(settings.get("vat_on_debits")):
+		mention += " Option pour le paiement de la taxe d'après les débits."
+	elif settings.get("operation_type") in (None, "", SERVICES):
+		mention += " Conditions de paiement de la TVA : Sur les encaissements."
+
+	notes = [f"<ram:IncludedNote>{tag('Content', mention)}</ram:IncludedNote>"]
+	for code, text in (
+		("PMD", settings.get("late_payment_note") or LATE_PAYMENT),
+		("PMT", RECOVERY_COSTS),
+		("AAB", settings.get("early_payment_note") or EARLY_PAYMENT),
+	):
 		notes.append(f"<ram:IncludedNote>{tag('Content', text)}{tag('SubjectCode', code)}</ram:IncludedNote>")
 	return "\n\t\t".join(notes)
 
 
-def get_transaction_type(doc, totals):
+def get_transaction_type(doc, totals, settings):
 	# The French rules only accept "already paid" with a due date and nothing left to pay
 	is_paid = totals.prepaid == totals.grand_total and not totals.due and doc.get("due_date")
-	return SERVICES_PAID if is_paid else SERVICES
+	return f"{get_operation_type(settings)[0]}{2 if is_paid else 1}"
 
 
 def get_invoice_xml_content(doc):
@@ -462,6 +477,7 @@ def get_invoice_xml_content(doc):
 	# ERPNext stores credit notes as negative amounts, EN 16931 expects positive ones
 	sign = -1 if is_credit_note else 1
 
+	settings = frappe.get_cached_doc(SETTINGS)
 	check_tax_rows(doc)
 	seller = get_seller(doc)
 	buyer = get_buyer(doc)
@@ -490,7 +506,7 @@ def get_invoice_xml_content(doc):
 	xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
 	<rsm:ExchangedDocumentContext>
 		<ram:BusinessProcessSpecifiedDocumentContextParameter>
-			<ram:ID>{get_transaction_type(doc, totals)}</ram:ID>
+			<ram:ID>{get_transaction_type(doc, totals, settings)}</ram:ID>
 		</ram:BusinessProcessSpecifiedDocumentContextParameter>
 		<ram:GuidelineSpecifiedDocumentContextParameter>
 			<ram:ID>urn:cen.eu:en16931:2017</ram:ID>
@@ -500,7 +516,7 @@ def get_invoice_xml_content(doc):
 		{tag("ID", doc.name)}
 		<ram:TypeCode>{381 if is_credit_note else 380}</ram:TypeCode>
 		{date_tag("IssueDateTime", doc.posting_date)}
-		{get_notes_xml()}
+		{get_notes_xml(settings)}
 	</rsm:ExchangedDocument>
 	<rsm:SupplyChainTradeTransaction>
 		{"".join(get_line_xml(index, line) for index, line in enumerate(lines, start=1))}
@@ -628,7 +644,8 @@ def build_factur_x_pdf(doc):
 
 	# The XML first: it is quick, and it refuses the invoices that cannot be described
 	xml = get_invoice_xml_content(doc)
-	pdf = get_pdf(frappe.get_print(doc.doctype, doc.name, print_format=PRINT_FORMAT))
+	print_format = frappe.get_cached_doc(SETTINGS).get("print_format") or None
+	pdf = get_pdf(frappe.get_print(doc.doctype, doc.name, print_format=print_format))
 	return generate_facturx_internal(pdf, xml)
 
 
@@ -700,12 +717,12 @@ def attach_factur_x_pdf(doc, method=None):
 @frappe.whitelist(methods=["POST"])
 def regenerate_factur_x(name):
 	"""Create the Factur-X file again, from the button on a submitted Sales Invoice."""
-	from e_invoicing import pennylane
+	from e_invoicing import platforms
 
 	doc = frappe.get_doc("Sales Invoice", name)
 	doc.check_permission("write")
 	if doc.docstatus != 1:
 		frappe.throw(_("The invoice must be submitted."))
-	if pennylane.is_locked(doc):
-		frappe.throw(_("This invoice was sent to Pennylane: its Factur-X file can no longer change."))
+	if platforms.is_locked(doc):
+		frappe.throw(_("This invoice was sent to the platform: its Factur-X file can no longer change."))
 	return attach_factur_x_pdf(doc)

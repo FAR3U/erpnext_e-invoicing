@@ -99,6 +99,7 @@ class FacturXTestCase(unittest.TestCase):
 	def setUp(self):
 		self.buyer_country = "France"
 		self.customer = None
+		self.settings = frappe._dict()
 		self.iban = "FR76 3000 6000 0112 3456 7890 189"
 		self.company = frappe._dict(tax_id="FR 32 123 456 789", siret="123 456 789 00012")
 
@@ -127,7 +128,9 @@ class FacturXTestCase(unittest.TestCase):
 		for name, value in {
 			"db": db,
 			"get_doc": get_doc,
-			"get_cached_doc": lambda doctype, name: self.company,
+			"get_cached_doc": lambda doctype, name=None: (
+				self.settings if doctype == utils.SETTINGS else self.company
+			),
 		}.items():
 			patcher = patch.object(utils.frappe, name, value)
 			patcher.start()
@@ -157,9 +160,7 @@ class FacturXTestCase(unittest.TestCase):
 				vat.findtext(f"ram:{name}", namespaces=NS)
 				for name in ("CategoryCode", "RateApplicablePercent", "BasisAmount", "CalculatedAmount")
 			)
-			for vat in root.findall(
-				".//ram:ApplicableHeaderTradeSettlement/ram:ApplicableTradeTax", NS
-			)
+			for vat in root.findall(".//ram:ApplicableHeaderTradeSettlement/ram:ApplicableTradeTax", NS)
 		]
 
 
@@ -225,6 +226,22 @@ class TestXml(FacturXTestCase):
 		self.assertEqual(self.text(self.build(simple_invoice()), path), "S1")
 		self.assertEqual(self.text(self.build(simple_invoice(total_advance=300.0)), path), "S1")
 		self.assertEqual(self.text(self.build(simple_invoice(total_advance=1200.0)), path), "S2")
+
+	def test_settings_change_the_type_and_the_notes(self):
+		path = "ram:BusinessProcessSpecifiedDocumentContextParameter/ram:ID"
+		notes = "ram:IncludedNote/ram:Content"
+		self.assertIn("Sur les encaissements", self.texts(self.build(simple_invoice()), notes)[0])
+
+		self.settings.update(operation_type="Livraison de biens", early_payment_note="Escompte de 1 %.")
+		root = self.build(simple_invoice())
+		self.assertEqual(self.text(root, path), "B1")
+		self.assertEqual(self.texts(root, notes)[0], "Type de transaction : Livraison de biens.")
+		self.assertEqual(self.texts(root, notes)[-1], "Escompte de 1 %.")
+
+		self.settings.update(operation_type="Mixte", vat_on_debits=1)
+		root = self.build(simple_invoice(total_advance=1200.0))
+		self.assertEqual(self.text(root, path), "M2")
+		self.assertIn("d'après les débits", self.texts(root, notes)[0])
 
 	def test_two_vat_rates(self):
 		items = [make_item(1, 1000.0), make_item(2, 200.0, qty=4, rate_20=False)]

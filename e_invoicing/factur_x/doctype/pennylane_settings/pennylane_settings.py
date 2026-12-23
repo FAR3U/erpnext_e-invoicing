@@ -9,12 +9,11 @@ class PennylaneSettings(Document):
 
 @frappe.whitelist(methods=["POST"])
 def test_connection():
-	from e_invoicing import pennylane, utils
+	from e_invoicing import pennylane, platforms, utils
 
 	frappe.get_doc("Pennylane Settings").check_permission("write")
 	company = frappe.defaults.get_global_default("company")
 	try:
-		account = pennylane.get_account(pennylane.get_client(), company)
+		return pennylane.get_connection(company)
 	except pennylane.PennylaneError as error:
-		pennylane.show_error(utils.clean(error))
-	return {"account": account.name, "is_test": account.is_test}
+		platforms.show_error(utils.clean(error))

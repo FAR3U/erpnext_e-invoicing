@@ -122,7 +122,6 @@ class TestErpnextFranceFixes(unittest.TestCase):
 		with self.assertRaises(ValueError):
 			self.verify_terms(order, get_all)
 
-
 	def test_invoice_with_an_asset_can_be_submitted(self):
 		get_asset = sales_invoice_down_payment.SalesInvoiceDownPayment.get_asset
 		with patch.object(fixes, "frappe") as frappe:
@@ -173,9 +172,7 @@ class TestDueDates(unittest.TestCase):
 		fixed = fixes.use_erpnext_due_dates(original)
 		with (
 			patch("frappe.get_cached_doc", return_value={"payment_terms_before_invoice": before_invoice}),
-			patch(
-				"erpnext.controllers.accounts_controller.get_payment_term_details", return_value="erpnext"
-			),
+			patch("erpnext.controllers.accounts_controller.get_payment_term_details", return_value="erpnext"),
 		):
 			return fixed("30 jours", posting_date="2026-12-23", bill_date="2026-12-20")
 

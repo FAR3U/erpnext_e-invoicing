@@ -1,11 +1,14 @@
-"""Default due date of sales invoices, and due dates that follow the terms and the date of a draft."""
+"""Optional default due date of sales invoices, and due dates that follow the terms and the date of a draft."""
 
 import frappe
 from erpnext.accounts.party import get_payment_terms_template
 from erpnext.controllers.accounts_controller import get_discount_date, get_due_date, get_payment_terms
 from frappe.utils import add_days, cint, flt, getdate
 
-DEFAULT_CREDIT_DAYS = 15
+
+def get_default_credit_days():
+	"""Return the days given to an invoice without payment terms. 0 leaves the due date to ERPNext."""
+	return cint(frappe.db.get_single_value("Factur-X Settings", "default_credit_days"))
 
 
 def before_validate(doc, method=None):
@@ -21,7 +24,10 @@ def before_validate(doc, method=None):
 
 
 def set_default_due_date(doc):
-	"""Give a new sales invoice without payment terms 15 days, unless another due date was chosen."""
+	"""Give a new sales invoice without payment terms the default days, unless a due date was chosen."""
+	credit_days = get_default_credit_days()
+	if not credit_days:
+		return
 	if doc.get("is_down_payment_invoice") or doc.get("amended_from") or not doc.get("customer"):
 		return
 	if frappe.flags.in_import and doc.get("due_date"):
@@ -38,7 +44,7 @@ def set_default_due_date(doc):
 	if _has_payment_terms(doc):
 		return
 
-	doc.due_date = add_days(posting_date, DEFAULT_CREDIT_DAYS)
+	doc.due_date = add_days(posting_date, credit_days)
 	for row in rows:
 		row.due_date = doc.due_date
 
@@ -52,7 +58,12 @@ def update_due_dates(doc):
 	previous = doc.get_doc_before_save()
 	rows = doc.get("payment_schedule") or []
 	# With this flag the schedule comes from the order, not from the template
-	if not previous or previous.docstatus != 0 or not rows or doc.get("ignore_default_payment_terms_template"):
+	if (
+		not previous
+		or previous.docstatus != 0
+		or not rows
+		or doc.get("ignore_default_payment_terms_template")
+	):
 		return
 
 	template = doc.get("payment_terms_template") or None
@@ -166,7 +177,7 @@ def _move_single_date(doc, previous, old, in_form, new):
 	if current not in (getdate(previous.due_date), max(in_form)):
 		return
 
-	for days in (0, DEFAULT_CREDIT_DAYS) if doc.doctype == "Sales Invoice" else (0,):
+	for days in (0, get_default_credit_days()) if doc.doctype == "Sales Invoice" else (0,):
 		if getdate(previous.due_date) == add_days(max(old), days):
 			row.due_date = doc.due_date = add_days(max(new), days)
 			return

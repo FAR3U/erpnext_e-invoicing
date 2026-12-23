@@ -144,7 +144,9 @@ class TestFec(unittest.TestCase):
 
 	def test_dates_of_a_purchase(self):
 		entries = [
-			entry(1, "6011 - Achats", debit=50, voucher_type="Purchase Invoice", creation="2026-03-15 09:00:00"),
+			entry(
+				1, "6011 - Achats", debit=50, voucher_type="Purchase Invoice", creation="2026-03-15 09:00:00"
+			),
 			entry(1, BANK, credit=50, voucher_type="Purchase Invoice", creation="2026-03-15 09:00:00"),
 		]
 		rows = self.build(entries, bill_dates={"DOC-1": "2026-03-02"})[1]
@@ -199,7 +201,9 @@ class TestFec(unittest.TestCase):
 			entry(1, BANK, credit=30, day="2025-06-01"),
 		]
 		rows = self.build(entries)[1]
-		self.assertEqual([(r["CompteNum"], r["Debit"]) for r in rows], [("129000", "30,00"), ("512100", "0,00")])
+		self.assertEqual(
+			[(r["CompteNum"], r["Debit"]) for r in rows], [("129000", "30,00"), ("512100", "0,00")]
+		)
 
 	def test_closing_entries(self):
 		def closing(day):
@@ -222,7 +226,9 @@ class TestFec(unittest.TestCase):
 			entry(1, SALES, credit=90, transaction_currency="USD", credit_in_transaction_currency=100),
 		]
 		rows = self.build(entries)[1]
-		self.assertEqual({(r["Montantdevise"], r["Idevise"]) for r in rows}, {("100,00", "USD"), ("-100,00", "USD")})
+		self.assertEqual(
+			{(r["Montantdevise"], r["Idevise"]) for r in rows}, {("100,00", "USD"), ("-100,00", "USD")}
+		)
 
 	def test_sorted_by_validation(self):
 		late = invoice(1, day="2026-03-01", creation="2026-05-01 08:00:00")

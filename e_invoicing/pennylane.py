@@ -1,4 +1,4 @@
-"""Send submitted sales invoices to Pennylane, our approved e-invoicing platform (plateforme agréée).
+"""Pennylane, one of the approved platforms that can be chosen. The functions are described in platforms.py.
 
 1. The button imports the Factur-X into Pennylane, without sending it.
 2. A background job waits until Pennylane has checked the file, compares the amounts, then asks
@@ -20,32 +20,38 @@ import requests
 from frappe.utils import add_days, add_to_date, get_datetime, now_datetime
 from frappe.utils.file_lock import LockTimeoutError
 from frappe.utils.password import get_decrypted_password
-from frappe.utils.synchronization import filelock
 
 from e_invoicing import utils
+from e_invoicing.platforms import (
+	CHECKING,
+	ERROR,
+	IMPORTING,
+	INVALID,
+	NOT_DELIVERED,
+	REFUSED,
+	REJECTED,
+	SENDING,
+	PlatformError,
+	lock,
+	reload_invoice,
+	set_state,
+)
 
 API_URL = "https://app.pennylane.com/api/external/v2"
+NAME = "Pennylane"
 SETTINGS = "Pennylane Settings"
-
-# Our own statuses, until Pennylane gives one
-IMPORTING = "Import en cours"
-CHECKING = "En vérification"
-INVALID = "Non conforme"
-ERROR = "Erreur d'envoi"
-SENDING = "Envoi demandé"
 
 PLATFORM_STATUSES = {
 	"submitted": "Déposée",
 	"sent": "Transmise",
 	"approved": "Reçue par la plateforme du client",
 	"accepted": "Acceptée par le client",
-	"rejected": "Rejetée",
-	"refused": "Refusée par le client",
+	"rejected": REJECTED,
+	"refused": REFUSED,
 	"in_dispute": "En litige",
 	"partially_collected": "Partiellement encaissée",
 	"collected": "Encaissée",
 }
-NOT_DELIVERED = (PLATFORM_STATUSES["rejected"], PLATFORM_STATUSES["refused"])
 FINAL_STATUSES = (INVALID, *NOT_DELIVERED, PLATFORM_STATUSES["collected"])
 
 # After an import without an answer, leave Pennylane the time to read the file before trying again
@@ -55,7 +61,7 @@ CHECK_SECONDS = 10
 FOLLOW_UP_DAYS = 120
 
 
-class PennylaneError(Exception):
+class PennylaneError(PlatformError):
 	"""Pennylane refused the request. The message can be shown to the user."""
 
 	def __init__(self, message, status_code=None):
@@ -175,92 +181,15 @@ def get_account(client, company):
 	return frappe._dict(id=str(account["id"]), name=account.get("name"), is_test=is_test)
 
 
-# --- Rules ---
-
-
-def get_problems(doc):
-	"""Reasons why the invoice cannot go through French e-invoicing."""
-	problems = []
-	if doc.docstatus != 1:
-		problems.append("La facture doit être validée.")
-	if doc.get("is_opening") == "Yes":
-		problems.append("C'est une facture d'ouverture.")
-	if doc.get("is_down_payment_invoice"):
-		problems.append("Les factures d'acompte ne sont pas prises en charge.")
-	if doc.currency != "EUR":
-		problems.append("Seules les factures en euros sont prises en charge.")
-
-	seller, buyer = utils.get_seller(doc), utils.get_buyer(doc)
-	if not seller.siren:
-		problems.append("Le SIRET de la société manque ou n'a pas 14 chiffres.")
-	if frappe.db.get_value("Customer", doc.customer, "customer_type") == "Individual":
-		problems.append("Le client est un particulier : la facture électronique ne concerne que les entreprises.")
-	elif buyer.address.country != "FR":
-		problems.append("Le client n'est pas en France : la facture électronique ne le concerne pas.")
-	elif not buyer.siren:
-		problems.append("Le SIRET ou le SIREN du client manque ou n'a pas le bon nombre de chiffres.")
-	return problems
-
-
-def is_locked(doc):
-	"""True once Pennylane has the invoice for real, or may have it: its file must not change any more."""
-	status = doc.get("custom_pennylane_status")
-	if doc.get("custom_pennylane_test") or status == INVALID:
-		return False
-	# Without a number, an import without an answer may still have worked
-	return bool(doc.get("custom_pennylane_id")) or status == IMPORTING
-
-
-def block_cancel(doc, method=None):
-	"""before_cancel of Sales Invoice: the customer has the invoice, only a credit note can correct it."""
-	status = doc.get("custom_pennylane_status")
-	if is_locked(doc) and status not in NOT_DELIVERED:
-		frappe.throw(
-			f"Cette facture a été transmise à Pennylane (statut : {status}). Créez un avoir au lieu de l'annuler.",
-			title="Pennylane",
-		)
-
-
 def matches(doc, invoice):
 	"""True if Pennylane read the same number and total as ours. Credit notes may have either sign."""
 	try:
 		amount = abs(Decimal(str(invoice.get("currency_amount"))))
 	except InvalidOperation:
 		return False
-	return (
-		invoice.get("invoice_number") == doc.name
-		and abs(amount - abs(utils.money(doc.grand_total))) <= Decimal("0.05")
-	)
-
-
-# --- State ---
-
-
-def set_state(doc, status, message="", **values):
-	"""Save the state at once: what Pennylane has done must survive an error of ours."""
-	previous = doc.get("custom_pennylane_status")
-	doc.db_set(
-		{
-			"custom_pennylane_status": status,
-			"custom_pennylane_message": message,
-			**{f"custom_pennylane_{key}": value for key, value in values.items()},
-		},
-		notify=True,
-	)
-	if status and status not in (previous, IMPORTING):
-		test = " (compte de test)" if doc.get("custom_pennylane_test") else ""
-		doc.add_comment("Info", utils.clean(f"Pennylane{test} : {status}. {message}".strip()))
-	frappe.db.commit()
-
-
-def lock(name):
-	return filelock("pennylane_" + frappe.scrub(name).replace("/", "_"), timeout=30)
-
-
-def reload_invoice(name):
-	# A commit first: the current transaction may still see the data from before the lock
-	frappe.db.commit()
-	return frappe.get_doc("Sales Invoice", name)
+	return invoice.get("invoice_number") == doc.name and abs(
+		amount - abs(utils.money(doc.grand_total))
+	) <= Decimal("0.05")
 
 
 # --- Steps ---
@@ -277,6 +206,7 @@ def import_invoice(doc, client, account):
 		set_state(
 			doc,
 			CHECKING,
+			name=NAME,
 			id=str(existing["id"]),
 			company=account.id,
 			test=int(account.is_test),
@@ -284,8 +214,8 @@ def import_invoice(doc, client, account):
 		)
 		return
 
-	started = doc.get("custom_pennylane_sent_on")
-	if doc.get("custom_pennylane_status") == IMPORTING and started:
+	started = doc.get("custom_platform_sent_on")
+	if doc.get("custom_platform_status") == IMPORTING and started:
 		if get_datetime(started) > add_to_date(now_datetime(), minutes=-RETRY_IMPORT_MINUTES):
 			raise PennylaneError(
 				f"Le dernier import n'a pas reçu de réponse. Attendez {RETRY_IMPORT_MINUTES} minutes avant de réessayer."
@@ -297,6 +227,7 @@ def import_invoice(doc, client, account):
 	set_state(
 		doc,
 		IMPORTING,
+		name=NAME,
 		id=None,
 		company=account.id,
 		test=int(account.is_test),
@@ -315,11 +246,11 @@ def import_invoice(doc, client, account):
 
 def advance(doc, client):
 	"""Read the invoice in Pennylane, and send it if it is ready. Return False to look again soon."""
-	pennylane_id = doc.custom_pennylane_id
+	pennylane_id = doc.custom_platform_id
 	try:
 		invoice = client.get_invoice(pennylane_id)
 	except PennylaneError as error:
-		if error.status_code == 404 and doc.custom_pennylane_status in (CHECKING, ERROR):
+		if error.status_code == 404 and doc.custom_platform_status in (CHECKING, ERROR):
 			set_state(doc, ERROR, "La facture n'existe plus dans Pennylane.", id=None)
 			return True
 		raise
@@ -328,11 +259,11 @@ def advance(doc, client):
 	if platform.get("status"):
 		status = PLATFORM_STATUSES.get(platform["status"], platform["status"])
 		message = str(platform.get("reason") or "")[:500]
-		if (status, message) != (doc.custom_pennylane_status, doc.get("custom_pennylane_message") or ""):
+		if (status, message) != (doc.custom_platform_status, doc.get("custom_platform_message") or ""):
 			set_state(doc, status, message)
 		return True
 
-	if doc.custom_pennylane_status != CHECKING:
+	if doc.custom_platform_status != CHECKING:
 		return True
 
 	validation = invoice.get("schematron_validation_status")
@@ -363,59 +294,21 @@ def advance(doc, client):
 	return True
 
 
-# --- Called by Frappe ---
+# --- Called by platforms.py ---
 
 
-@frappe.whitelist(methods=["POST"])
-def prepare(name):
-	"""Check everything that can be checked before the user confirms."""
-	doc = frappe.get_doc("Sales Invoice", name)
-	doc.check_permission("submit")
-	problems = get_problems(doc)
-	if problems:
-		show_error("<br>".join(utils.clean(problem) for problem in problems))
-	try:
-		# The XML refuses the invoices it cannot describe
-		utils.get_invoice_xml_content(doc)
-		account = get_account(get_client(), doc.company)
-	except (PennylaneError, utils.FacturXError) as error:
-		show_error(utils.clean(error))
+def get_connection(company):
+	account = get_account(get_client(), company)
 	return {"account": account.name, "is_test": account.is_test}
 
 
-@frappe.whitelist(methods=["POST"])
-def send(name):
-	"""Import the invoice into Pennylane. The background job then sends it."""
-	frappe.get_doc("Sales Invoice", name).check_permission("submit")
-	try:
-		with lock(name):
-			start(reload_invoice(name))
-	except (PennylaneError, utils.FacturXError) as error:
-		show_error(utils.clean(error))
-	except LockTimeoutError:
-		show_error("Un envoi de cette facture est déjà en cours.")
-
-	frappe.enqueue(
-		"e_invoicing.pennylane.finish",
-		queue="default",
-		timeout=300,
-		job_id=f"pennylane_{name}",
-		deduplicate=True,
-		name=name,
-	)
-
-
 def start(doc):
-	problems = get_problems(doc)
-	if problems:
-		raise PennylaneError(" ".join(problems))
-
 	client = get_client()
 	account = get_account(client, doc.company)
-	status, pennylane_id = doc.get("custom_pennylane_status"), doc.get("custom_pennylane_id")
+	status, pennylane_id = doc.get("custom_platform_status"), doc.get("custom_platform_id")
 
-	if doc.get("custom_pennylane_company") not in (None, "", account.id) and status:
-		if not doc.get("custom_pennylane_test"):
+	if doc.get("custom_platform_company") not in (None, "", account.id) and status:
+		if not doc.get("custom_platform_test"):
 			raise PennylaneError("Cette facture a déjà été transmise à un autre compte Pennylane.")
 		# What was done in a test account does not count
 		set_state(doc, "", id=None, company=None, test=0, sent_on=None)
@@ -455,7 +348,7 @@ def advance_safely(name, client):
 	try:
 		with lock(name):
 			doc = reload_invoice(name)
-			return not doc.get("custom_pennylane_id") or advance(doc, client)
+			return not doc.get("custom_platform_id") or advance(doc, client)
 	except (PennylaneUnavailable, LockTimeoutError):
 		return False
 	except PennylaneError as error:
@@ -466,23 +359,14 @@ def advance_safely(name, client):
 		return True
 
 
-@frappe.whitelist(methods=["POST"])
-def refresh_status(name):
-	doc = frappe.get_doc("Sales Invoice", name)
-	doc.check_permission("submit")
-	try:
-		client = get_client()
-		check_same_account(client, doc)
-		with lock(name):
-			doc = reload_invoice(name)
-			if doc.get("custom_pennylane_id"):
-				advance(doc, client)
-	except PennylaneError as error:
-		show_error(utils.clean(error))
+def refresh(doc):
+	client = get_client()
+	check_same_account(client, doc)
+	advance(doc, client)
 
 
 def check_same_account(client, doc):
-	if get_account(client, doc.company).id != doc.get("custom_pennylane_company"):
+	if get_account(client, doc.company).id != doc.get("custom_platform_company"):
 		raise PennylaneError("Cette facture est dans un autre compte Pennylane que celui des réglages.")
 
 
@@ -500,10 +384,11 @@ def refresh_all():
 	names = frappe.get_all(
 		"Sales Invoice",
 		filters={
-			"custom_pennylane_id": ["is", "set"],
-			"custom_pennylane_company": account_id,
-			"custom_pennylane_status": ["not in", FINAL_STATUSES],
-			"custom_pennylane_sent_on": [">", add_days(now_datetime(), -FOLLOW_UP_DAYS)],
+			"custom_platform_name": NAME,
+			"custom_platform_id": ["is", "set"],
+			"custom_platform_company": account_id,
+			"custom_platform_status": ["not in", FINAL_STATUSES],
+			"custom_platform_sent_on": [">", add_days(now_datetime(), -FOLLOW_UP_DAYS)],
 		},
 		pluck="name",
 	)
@@ -511,7 +396,3 @@ def refresh_all():
 		advance_safely(name, client)
 		# Pennylane accepts 25 requests every 5 seconds
 		time.sleep(0.5)
-
-
-def show_error(message):
-	frappe.throw(message, title="Pennylane")

@@ -1,0 +1,98 @@
+{
+ "actions": [],
+ "creation": "2026-12-23 21:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "platform",
+  "print_format",
+  "operation_type",
+  "vat_on_debits",
+  "late_payment_note",
+  "early_payment_note",
+  "default_credit_days"
+ ],
+ "fields": [
+  {
+   "fieldname": "platform",
+   "fieldtype": "Autocomplete",
+   "label": "Plateforme agréée",
+   "description": "Celle qui transmet vos factures. Vide : téléchargez la Factur-X jointe à la facture et déposez-la vous-même sur la plateforme de votre choix."
+  },
+  {
+   "fieldname": "print_format",
+   "fieldtype": "Link",
+   "options": "Print Format",
+   "label": "Format d'impression",
+   "description": "Page visible de la Factur-X. Vide : le format par défaut de Sales Invoice."
+  },
+  {
+   "fieldname": "operation_type",
+   "fieldtype": "Select",
+   "options": "Prestation de services\nLivraison de biens\nMixte",
+   "default": "Prestation de services",
+   "reqd": 1,
+   "label": "Type d'opération",
+   "description": "Mention obligatoire. Mixte : des biens et des services sur les mêmes factures."
+  },
+  {
+   "fieldname": "vat_on_debits",
+   "fieldtype": "Check",
+   "default": "0",
+   "label": "Option pour le paiement de la TVA d'après les débits",
+   "description": "À cocher seulement si l'entreprise a choisi cette option."
+  },
+  {
+   "fieldname": "late_payment_note",
+   "fieldtype": "Small Text",
+   "label": "Pénalités de retard",
+   "description": "Vide : 3 fois le taux d'intérêt légal. Doit correspondre à la facture imprimée."
+  },
+  {
+   "fieldname": "early_payment_note",
+   "fieldtype": "Small Text",
+   "label": "Escompte",
+   "description": "Vide : pas d'escompte pour paiement anticipé. Doit correspondre à la facture imprimée."
+  },
+  {
+   "fieldname": "default_credit_days",
+   "fieldtype": "Int",
+   "default": "0",
+   "non_negative": 1,
+   "label": "Délai de paiement par défaut (jours)",
+   "description": "Pour les nouvelles factures sans conditions de paiement. 0 : échéance de ERPNext."
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "issingle": 1,
+ "links": [],
+ "modified": "2026-12-23 21:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Factur-X",
+ "name": "Factur-X Settings",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "email": 1,
+   "print": 1,
+   "read": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  },
+  {
+   "create": 1,
+   "email": 1,
+   "print": 1,
+   "read": 1,
+   "role": "Accounts Manager",
+   "share": 1,
+   "write": 1
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 1
+}

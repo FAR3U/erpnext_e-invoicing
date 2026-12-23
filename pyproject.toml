@@ -3,7 +3,8 @@ name = "e_invoicing"
 authors = [
     { name = "e_invoicing contributors"}
 ]
-description = "Factur-X"
+description = "French e-invoicing for ERPNext: Factur-X, approved platforms and FEC"
+license = { file = "LICENSE" }
 requires-python = ">=3.10"
 readme = "README.md"
 dynamic = ["version"]

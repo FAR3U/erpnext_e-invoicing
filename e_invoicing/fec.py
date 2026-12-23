@@ -131,7 +131,9 @@ def build_fec(data):
 	settled = get_settled_vouchers(data["payment_ledger"], year_end)
 	rows += [make_entry_row(entry, data, accounts, settled) for entry in sort_entries(entries)]
 
-	short = [row["CompteNum"] for row in rows if not row["CompteNum"][:3].isdigit() or len(row["CompteNum"]) < 3]
+	short = [
+		row["CompteNum"] for row in rows if not row["CompteNum"][:3].isdigit() or len(row["CompteNum"]) < 3
+	]
 	if short:
 		warnings.append(f"Account numbers that do not start with 3 digits: {list_some(short)}")
 

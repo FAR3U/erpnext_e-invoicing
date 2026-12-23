@@ -7,8 +7,8 @@ from unittest.mock import MagicMock, patch
 
 import frappe
 
-from e_invoicing import pennylane
-from e_invoicing.pennylane import CHECKING, ERROR, IMPORTING, INVALID, SENDING
+from e_invoicing import pennylane, platforms
+from e_invoicing.platforms import CHECKING, ERROR, IMPORTING, INVALID, SENDING
 
 NOW = datetime(2026, 12, 23, 15, 0)
 ACCOUNT = {"id": 7, "name": "Test & Fils", "reg_no": "123456789"}
@@ -76,7 +76,6 @@ class PennylaneTestCase(unittest.TestCase):
 		for target, name, value in (
 			(pennylane.frappe, "db", self.db),
 			(pennylane, "get_client", lambda: self.client),
-			(pennylane, "get_problems", lambda doc: []),
 			(pennylane, "now_datetime", lambda: NOW),
 			(pennylane, "get_datetime", lambda value: value),
 			(pennylane, "add_to_date", lambda value, minutes: value + timedelta(minutes=minutes)),
@@ -94,7 +93,7 @@ class TestSending(PennylaneTestCase):
 	def test_import_then_check_then_send(self):
 		pennylane.start(self.doc)
 		self.assertEqual(self.client.calls, ["import"])
-		self.assertEqual((self.doc.custom_pennylane_id, self.doc.custom_pennylane_status), ("42", CHECKING))
+		self.assertEqual((self.doc.custom_platform_id, self.doc.custom_platform_status), ("42", CHECKING))
 
 		self.assertFalse(pennylane.advance(self.doc, self.client))
 		self.assertEqual(self.client.calls, ["import"])
@@ -102,7 +101,7 @@ class TestSending(PennylaneTestCase):
 		self.client.invoices["42"]["schematron_validation_status"] = "valid"
 		self.assertTrue(pennylane.advance(self.doc, self.client))
 		self.assertEqual(self.client.calls, ["import", "send"])
-		self.assertEqual(self.doc.custom_pennylane_status, SENDING)
+		self.assertEqual(self.doc.custom_platform_status, SENDING)
 
 		# The platform may take a while to answer: never send twice
 		self.assertTrue(pennylane.advance(self.doc, self.client))
@@ -112,15 +111,15 @@ class TestSending(PennylaneTestCase):
 
 		self.client.invoices["42"]["e_invoicing"] = {"status": "refused", "reason": "Doublon"}
 		pennylane.advance(self.doc, self.client)
-		self.assertEqual(self.doc.custom_pennylane_status, "Refusée par le client")
-		self.assertEqual(self.doc.custom_pennylane_message, "Doublon")
+		self.assertEqual(self.doc.custom_platform_status, "Refusée par le client")
+		self.assertEqual(self.doc.custom_platform_message, "Doublon")
 
 	def test_invalid_file_is_not_sent(self):
 		pennylane.start(self.doc)
 		self.client.invoices["42"]["schematron_validation_status"] = "invalid"
 		self.assertTrue(pennylane.advance(self.doc, self.client))
 		self.assertEqual(self.client.calls, ["import"])
-		self.assertEqual(self.doc.custom_pennylane_status, INVALID)
+		self.assertEqual(self.doc.custom_platform_status, INVALID)
 
 		# It must be deleted in Pennylane before a new import
 		with self.assertRaises(pennylane.PennylaneError):
@@ -132,29 +131,27 @@ class TestSending(PennylaneTestCase):
 	def test_other_total_or_number_is_not_sent(self):
 		for values in ({"currency_amount": "1000.0"}, {"invoice_number": "F-2"}, {"currency_amount": None}):
 			self.client.add("42", schematron_validation_status="valid", **values)
-			self.doc.update(custom_pennylane_id="42", custom_pennylane_status=CHECKING)
+			self.doc.update(custom_platform_id="42", custom_platform_status=CHECKING)
 			self.assertTrue(pennylane.advance(self.doc, self.client))
-			self.assertEqual(self.doc.custom_pennylane_status, ERROR)
+			self.assertEqual(self.doc.custom_platform_status, ERROR)
 		self.assertEqual(self.client.calls, [])
 
 	def test_credit_note_amount_may_have_either_sign(self):
 		self.doc.grand_total = -1200.0
 		for amount in ("1200.00", "-1200.00"):
-			self.assertTrue(
-				pennylane.matches(self.doc, {"invoice_number": "F-1", "currency_amount": amount})
-			)
+			self.assertTrue(pennylane.matches(self.doc, {"invoice_number": "F-1", "currency_amount": amount}))
 
 	def test_not_ready_is_tried_again_and_a_refusal_is_kept(self):
 		self.client.add("42", schematron_validation_status="valid")
-		self.doc.update(custom_pennylane_id="42", custom_pennylane_status=CHECKING)
+		self.doc.update(custom_platform_id="42", custom_platform_status=CHECKING)
 		self.client.send_error = pennylane.PennylaneError("not ready", 409)
 		self.assertFalse(pennylane.advance(self.doc, self.client))
-		self.assertEqual(self.doc.custom_pennylane_status, CHECKING)
+		self.assertEqual(self.doc.custom_platform_status, CHECKING)
 
 		self.client.send_error = pennylane.PennylaneError("BR-FR-12", 422)
 		self.assertTrue(pennylane.advance(self.doc, self.client))
-		self.assertEqual(self.doc.custom_pennylane_status, ERROR)
-		self.assertEqual(self.doc.custom_pennylane_message, "BR-FR-12")
+		self.assertEqual(self.doc.custom_platform_status, ERROR)
+		self.assertEqual(self.doc.custom_platform_message, "BR-FR-12")
 
 
 class TestImport(PennylaneTestCase):
@@ -162,7 +159,7 @@ class TestImport(PennylaneTestCase):
 		self.client.import_error = pennylane.PennylaneUnavailable("timeout")
 		with self.assertRaises(pennylane.PennylaneUnavailable):
 			pennylane.start(self.doc)
-		self.assertEqual(self.doc.custom_pennylane_status, IMPORTING)
+		self.assertEqual(self.doc.custom_platform_status, IMPORTING)
 
 		# Pennylane may still be reading the file
 		with self.assertRaises(pennylane.PennylaneError):
@@ -173,13 +170,13 @@ class TestImport(PennylaneTestCase):
 		self.client.add("42")
 		pennylane.start(self.doc)
 		self.assertEqual(self.client.calls, ["import"])
-		self.assertEqual((self.doc.custom_pennylane_id, self.doc.custom_pennylane_status), ("42", CHECKING))
+		self.assertEqual((self.doc.custom_platform_id, self.doc.custom_platform_status), ("42", CHECKING))
 
 	def test_lost_answer_can_be_tried_again_later(self):
 		self.doc.update(
-			custom_pennylane_status=IMPORTING,
-			custom_pennylane_company="7",
-			custom_pennylane_sent_on=NOW - timedelta(minutes=6),
+			custom_platform_status=IMPORTING,
+			custom_platform_company="7",
+			custom_platform_sent_on=NOW - timedelta(minutes=6),
 		)
 		pennylane.start(self.doc)
 		self.assertEqual(self.client.calls, ["import"])
@@ -193,13 +190,13 @@ class TestImport(PennylaneTestCase):
 	def test_after_a_test_account_the_invoice_can_be_sent_for_real(self):
 		self.client.account = {"id": 1, "name": "Test", "reg_no": "sandbox-1"}
 		pennylane.start(self.doc)
-		self.assertEqual(self.doc.custom_pennylane_test, 1)
-		self.assertFalse(pennylane.is_locked(self.doc))
+		self.assertEqual(self.doc.custom_platform_test, 1)
+		self.assertFalse(platforms.is_locked(self.doc))
 
 		self.client.account, self.client.invoices = dict(ACCOUNT), {}
 		pennylane.start(self.doc)
 		self.assertEqual(self.client.calls, ["import", "import"])
-		self.assertEqual((self.doc.custom_pennylane_test, self.doc.custom_pennylane_company), (0, "7"))
+		self.assertEqual((self.doc.custom_platform_test, self.doc.custom_platform_company), (0, "7"))
 
 		# But not the other way round
 		self.client.account = {"id": 1, "name": "Test", "reg_no": "sandbox-1"}
@@ -216,10 +213,10 @@ class TestImport(PennylaneTestCase):
 
 class TestCancel(unittest.TestCase):
 	def is_blocked(self, **values):
-		doc = frappe._dict({f"custom_pennylane_{key}": value for key, value in values.items()})
+		doc = frappe._dict({f"custom_platform_{key}": value for key, value in values.items()})
 		with patch.object(pennylane.frappe, "throw", side_effect=RuntimeError):
 			try:
-				pennylane.block_cancel(doc)
+				platforms.block_cancel(doc)
 			except RuntimeError:
 				return True
 		return False
@@ -273,12 +270,12 @@ class TestProblems(unittest.TestCase):
 		doc = frappe._dict({"docstatus": 1, "currency": "EUR", "customer": "C", **values})
 		buyer = frappe._dict(siren=buyer_siren, address=frappe._dict(country=country))
 		with (
-			patch.object(pennylane.frappe, "db") as db,
-			patch.object(pennylane.utils, "get_seller", return_value=frappe._dict(siren="123456789")),
-			patch.object(pennylane.utils, "get_buyer", return_value=buyer),
+			patch.object(platforms.frappe, "db") as db,
+			patch.object(platforms.utils, "get_seller", return_value=frappe._dict(siren="123456789")),
+			patch.object(platforms.utils, "get_buyer", return_value=buyer),
 		):
 			db.get_value.return_value = customer_type
-			return pennylane.get_problems(doc)
+			return platforms.get_problems(doc)
 
 	def test_problems(self):
 		self.assertEqual(self.problems(), [])
@@ -291,3 +288,65 @@ class TestProblems(unittest.TestCase):
 			{"buyer_siren": ""},
 		):
 			self.assertEqual(len(self.problems(**values)), 1, values)
+
+
+class TestChoice(unittest.TestCase):
+	"""The common part, with a platform added by another app."""
+
+	def setUp(self):
+		self.module = MagicMock()
+		self.module.start.side_effect = lambda doc: platforms.set_state(doc, SENDING, name="Other", id="1")
+		self.chosen = "Other"
+		self.doc = Doc(name="F-1", company="C", docstatus=1, comments=[], check_permission=lambda kind: None)
+		hooks = {"Pennylane": ["e_invoicing.pennylane"], "Other": ["other_app.platform"]}
+		self.enqueue = MagicMock()
+		for target, name, value in (
+			(platforms.frappe, "db", MagicMock()),
+			(platforms.frappe, "get_hooks", lambda hook: hooks),
+			(platforms.frappe, "get_module", lambda path: {"other_app.platform": self.module}[path]),
+			(platforms.frappe, "get_doc", lambda *args: self.doc),
+			(platforms.frappe, "get_cached_doc", lambda *args: {"platform": self.chosen}),
+			(platforms.frappe, "enqueue", self.enqueue),
+			(platforms.frappe, "throw", MagicMock(side_effect=RuntimeError)),
+			(platforms, "get_problems", lambda doc: []),
+			(platforms, "lock", lambda name: nullcontext()),
+			(platforms.utils, "get_invoice_xml_content", lambda doc: b""),
+		):
+			patcher = patch.object(target, name, value)
+			patcher.start()
+			self.addCleanup(patcher.stop)
+
+	def test_the_chosen_platform_is_used(self):
+		self.module.get_connection.return_value = {"account": "A", "is_test": False}
+		self.assertEqual(platforms.prepare("F-1"), {"platform": "Other", "account": "A", "is_test": False})
+		platforms.send("F-1", "Other")
+		self.module.start.assert_called_once_with(self.doc)
+		self.assertEqual(self.enqueue.call_args[0], ("other_app.platform.finish",))
+		self.assertEqual(self.doc.comments, ["Other : Envoi demandé."])
+
+	def test_nothing_is_sent_without_the_confirmed_platform(self):
+		for chosen, confirmed in (("", ""), ("Other", "Pennylane"), ("Removed", "Removed")):
+			self.chosen = chosen
+			with self.assertRaises(RuntimeError):
+				platforms.send("F-1", confirmed)
+		self.module.start.assert_not_called()
+		self.enqueue.assert_not_called()
+
+	def test_an_invoice_sent_by_another_platform_is_not_sent_again(self):
+		self.doc.update(
+			custom_platform_name="Pennylane", custom_platform_id="42", custom_platform_status=SENDING
+		)
+		with self.assertRaises(RuntimeError):
+			platforms.send("F-1", "Other")
+		self.module.start.assert_not_called()
+
+		# A test does not count
+		self.doc.update(custom_platform_test=1)
+		platforms.send("F-1", "Other")
+		self.assertEqual((self.doc.custom_platform_name, self.doc.custom_platform_test), ("Other", 0))
+
+	def test_the_status_comes_from_the_platform_that_has_the_invoice(self):
+		self.chosen = "Pennylane"
+		self.doc.update(custom_platform_name="Other", custom_platform_id="1", custom_platform_status=SENDING)
+		platforms.refresh_status("F-1")
+		self.module.refresh.assert_called_once_with(self.doc)

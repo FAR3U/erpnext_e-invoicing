@@ -67,9 +67,7 @@ def restore_vat_rows(doc, method=None):
 		return
 
 	accounts = {row.account_head for row in rows}
-	kept = [
-		tax for tax in doc.get("taxes") if not (is_fixed_vat_row(tax) and tax.account_head in accounts)
-	]
+	kept = [tax for tax in doc.get("taxes") if not (is_fixed_vat_row(tax) and tax.account_head in accounts)]
 	present = {tax.account_head for tax in kept}
 	missing = [row for row in rows if row.account_head not in present]
 	if not missing:

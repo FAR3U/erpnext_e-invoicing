@@ -75,7 +75,11 @@ class DueDateTestCase(unittest.TestCase):
 	def setUp(self):
 		self.frappe = patch.object(due_dates, "frappe").start()
 		self.frappe.flags.in_import = False
-		self.frappe.db.get_single_value.return_value = 0
+		self.credit_days = 15
+		self.fetch_payment_terms = 0
+		self.frappe.db.get_single_value.side_effect = lambda doctype, field: (
+			self.credit_days if field == "default_credit_days" else self.fetch_payment_terms
+		)
 		self.party_terms = patch.object(due_dates, "get_payment_terms_template", return_value=None).start()
 		fakes = {
 			"getdate": to_date,
@@ -124,8 +128,13 @@ class TestDefaultDueDate(DueDateTestCase):
 		self.party_terms.return_value = "30 days"
 		self.assertEqual(self.save(invoice(due_date=TODAY)), [TODAY])
 
+	def test_without_default_days_the_due_date_is_left_to_erpnext(self):
+		self.credit_days = 0
+		self.assertEqual(self.save(invoice()), [None])
+		self.assertEqual(self.save(invoice(due_date="2026-12-23")), [TODAY])
+
 	def test_terms_fetched_from_the_order_are_kept(self):
-		self.frappe.db.get_single_value.return_value = 1
+		self.fetch_payment_terms = 1
 		self.assertEqual(self.save(invoice(due_date=TODAY, items=[Fake(sales_order="SO-1")])), [TODAY])
 
 	def test_other_invoices_are_not_changed(self):
