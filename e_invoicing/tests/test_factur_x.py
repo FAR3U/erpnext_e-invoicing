@@ -72,7 +72,6 @@ def make_invoice(items, taxes, tax_total, **kwargs):
 		"company_address": "Seller Address",
 		"customer_address": "Buyer Address",
 		"tax_id": "FR05987654321",
-		"siret": "98765432100017",
 		"currency": "EUR",
 		"posting_date": "2026-12-23",
 		"due_date": "2027-01-22",
@@ -98,7 +97,7 @@ def simple_invoice(**kwargs):
 class FacturXTestCase(unittest.TestCase):
 	def setUp(self):
 		self.buyer_country = "France"
-		self.customer = None
+		self.customer = frappe._dict(siret="98765432100017")
 		self.settings = frappe._dict()
 		self.iban = "FR76 3000 6000 0112 3456 7890 189"
 		self.company = frappe._dict(tax_id="FR 32 123 456 789", siret="123 456 789 00012")
@@ -192,7 +191,8 @@ class TestXml(FacturXTestCase):
 			utils.get_invoice_xml_content(simple_invoice())
 
 	def test_missing_customer_details_leave_no_empty_tag(self):
-		root = self.build(simple_invoice(tax_id=None, siret=None, customer_address=None))
+		self.customer = None
+		root = self.build(simple_invoice(tax_id=None, customer_address=None))
 		self.assertEqual(self.texts(root, "ram:BuyerTradeParty/ram:SpecifiedTaxRegistration/ram:ID"), [])
 		self.assertEqual(self.texts(root, "ram:BuyerTradeParty/ram:SpecifiedLegalOrganization/ram:ID"), [])
 
@@ -205,8 +205,8 @@ class TestXml(FacturXTestCase):
 			self.assertEqual(self.text(root, f"{path}/ram:URIUniversalCommunication/ram:URIID"), siret[:9])
 
 	def test_siren_and_electronic_address_of_the_customer(self):
-		self.customer = frappe._dict(siren="987 654 321", custom_adresse_electronique="987654321_COMPTA")
-		root = self.build(simple_invoice(siret=None))
+		self.customer = frappe._dict(siren="987 654 321", electronic_address="987654321_COMPTA")
+		root = self.build(simple_invoice())
 		path = "ram:BuyerTradeParty"
 		self.assertEqual(self.texts(root, f"{path}/ram:GlobalID"), [])
 		self.assertEqual(self.text(root, f"{path}/ram:SpecifiedLegalOrganization/ram:ID"), "987654321")

@@ -145,12 +145,10 @@ def get_seller(doc):
 
 def get_buyer(doc):
 	customer = (
-		frappe.db.get_value(
-			"Customer", doc.customer, ["siret", "siren", "custom_adresse_electronique"], as_dict=True
-		)
+		frappe.db.get_value("Customer", doc.customer, ["siret", "siren", "electronic_address"], as_dict=True)
 		or frappe._dict()
 	)
-	siret = doc.get("siret") or doc.get("custom_siret") or customer.siret
+	siret = customer.siret
 	siren = get_siren(siret, customer.siren)
 
 	return frappe._dict(
@@ -158,7 +156,7 @@ def get_buyer(doc):
 		siret=get_siret(siret),
 		siren=siren,
 		# In the French directory, the address of a company is its SIREN unless it chose another one
-		electronic_address=compact(customer.custom_adresse_electronique) or siren,
+		electronic_address=compact(customer.electronic_address) or siren,
 		vat_number=compact(doc.get("tax_id")),
 		address=get_address(doc.get("customer_address")),
 	)
@@ -717,12 +715,8 @@ def attach_factur_x_pdf(doc, method=None):
 @frappe.whitelist(methods=["POST"])
 def regenerate_factur_x(name):
 	"""Create the Factur-X file again, from the button on a submitted Sales Invoice."""
-	from e_invoicing import platforms
-
 	doc = frappe.get_doc("Sales Invoice", name)
 	doc.check_permission("write")
 	if doc.docstatus != 1:
 		frappe.throw(_("The invoice must be submitted."))
-	if platforms.is_locked(doc):
-		frappe.throw(_("This invoice was sent to the platform: its Factur-X file can no longer change."))
 	return attach_factur_x_pdf(doc)

@@ -1,0 +1,125 @@
+{
+ "actions": [],
+ "creation": "2026-12-24 00:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "guide",
+  "platform_name",
+  "registration_number",
+  "portal_url",
+  "column_break_1",
+  "account",
+  "support",
+  "notes",
+  "section_api",
+  "environment",
+  "api_url",
+  "column_break_2",
+  "client_id",
+  "api_secret"
+ ],
+ "fields": [
+  {
+   "fieldname": "guide",
+   "fieldtype": "HTML",
+   "options": "<p>Notez ici la plateforme agréée qui transmet et reçoit vos factures électroniques. <a href=\"https://github.com/FAR3U/erpnext_e-invoicing/blob/main/docs/plateforme-agreee.md\" target=\"_blank\" rel=\"noopener\">Guide : choisir sa plateforme et remplir cette page</a></p>"
+  },
+  {
+   "fieldname": "platform_name",
+   "fieldtype": "Data",
+   "label": "Nom de la plateforme"
+  },
+  {
+   "fieldname": "registration_number",
+   "fieldtype": "Data",
+   "label": "Numéro d'immatriculation",
+   "description": "Donné par l'administration à la plateforme. Il figure dans la liste officielle."
+  },
+  {
+   "fieldname": "portal_url",
+   "fieldtype": "Data",
+   "options": "URL",
+   "label": "Adresse du site",
+   "description": "Page où vous déposez vos factures. Un bouton l'ouvre depuis chaque facture validée."
+  },
+  {
+   "fieldname": "column_break_1",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "account",
+   "fieldtype": "Data",
+   "label": "Identifiant du compte",
+   "description": "Numéro de client ou adresse de connexion. Jamais le mot de passe."
+  },
+  {
+   "fieldname": "support",
+   "fieldtype": "Data",
+   "label": "Assistance",
+   "description": "Téléphone ou e-mail."
+  },
+  {
+   "fieldname": "notes",
+   "fieldtype": "Small Text",
+   "label": "Notes"
+  },
+  {
+   "fieldname": "section_api",
+   "fieldtype": "Section Break",
+   "label": "Accès technique (API)",
+   "collapsible": 1,
+   "description": "Facultatif. Cette application n'envoie rien elle-même : ces informations servent à un futur connecteur. La clé est enregistrée chiffrée."
+  },
+  {
+   "fieldname": "environment",
+   "fieldtype": "Select",
+   "options": "Test\nProduction",
+   "default": "Test",
+   "label": "Environnement"
+  },
+  {
+   "fieldname": "api_url",
+   "fieldtype": "Data",
+   "options": "URL",
+   "label": "Adresse de l'API"
+  },
+  {
+   "fieldname": "column_break_2",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "client_id",
+   "fieldtype": "Data",
+   "label": "Identifiant client (client ID)"
+  },
+  {
+   "fieldname": "api_secret",
+   "fieldtype": "Password",
+   "label": "Clé ou jeton"
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "issingle": 1,
+ "links": [],
+ "modified": "2026-12-24 00:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Factur-X",
+ "name": "Approved Platform",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "email": 0,
+   "print": 0,
+   "read": 1,
+   "role": "System Manager",
+   "share": 0,
+   "write": 1
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 1
+}

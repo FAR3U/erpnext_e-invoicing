@@ -4,7 +4,6 @@
  "doctype": "DocType",
  "engine": "InnoDB",
  "field_order": [
-  "platform",
   "print_format",
   "operation_type",
   "vat_on_debits",
@@ -13,12 +12,6 @@
   "default_credit_days"
  ],
  "fields": [
-  {
-   "fieldname": "platform",
-   "fieldtype": "Autocomplete",
-   "label": "Plateforme agréée",
-   "description": "Celle qui transmet vos factures. Vide : téléchargez la Factur-X jointe à la facture et déposez-la vous-même sur la plateforme de votre choix."
-  },
   {
    "fieldname": "print_format",
    "fieldtype": "Link",
@@ -66,7 +59,7 @@
  "index_web_pages_for_search": 0,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-23 21:00:00.000000",
+ "modified": "2026-12-24 00:00:00.000000",
  "modified_by": "Administrator",
  "module": "Factur-X",
  "name": "Factur-X Settings",
